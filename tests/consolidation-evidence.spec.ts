@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_INLINE_CODE_BLOCK_BYTES,
+  MAX_PLAIN_TEXT_BLOCK_BYTES,
+  MAX_TOOL_ERROR_SUMMARY_CHARS,
   projectConsolidationEvidence,
   sanitizeConsolidationEvidenceText,
 } from '../src/consolidation-evidence.ts'
@@ -117,5 +119,45 @@ describe('consolidation evidence projection', () => {
 
     const code = `\`\`\`text\n${'x'.repeat(MAX_INLINE_CODE_BLOCK_BYTES + 1)}\n\`\`\``
     expect(sanitizeConsolidationEvidenceText(`before\n${code}\nafter`)).toMatch(/omitted code block: \d+ bytes/u)
+  })
+
+  it('captures redacted tail errorSummary for failed tools including Error instances', () => {
+    const longPrefix = 'stack-line '.repeat(60)
+    const errInstance = new Error(`${longPrefix}api_key=super-secret-token EPERM: permission denied at final step`)
+    const evidence = projectConsolidationEvidence([
+      { seq: 0, type: 'turn/start', data: { turn: 1 } },
+      { seq: 1, type: 'tool/call', data: { callId: 'call-err', name: 'run_cmd' } },
+      {
+        seq: 2,
+        type: 'tool/result',
+        surfaceOp: 'append',
+        data: {
+          message: { source: { kind: 'tool', callId: 'call-err' }, content: [] },
+          error: errInstance,
+        },
+      },
+      { seq: 3, type: 'turn/end', data: { turn: 1 } },
+    ])
+
+    expect(evidence).toHaveLength(1)
+    const tool = evidence[0]!.tools[0]!
+    expect(tool.name).toBe('run_cmd')
+    expect(tool.status).toBe('failed')
+    expect(tool.errorSummary).toBeDefined()
+    expect(tool.errorSummary!.length).toBeLessThanOrEqual(MAX_TOOL_ERROR_SUMMARY_CHARS)
+    expect(tool.errorSummary).toContain('api_key=[REDACTED]')
+    expect(tool.errorSummary).toContain('EPERM: permission denied at final step')
+    expect(tool.errorSummary).not.toContain('super-secret-token')
+  })
+
+  it('folds oversized plain text safely on UTF-8 boundaries for Chinese text', () => {
+    const chineseText = `开头标记-${'中文日志内容'.repeat(600)}-结尾标记`
+    expect(Buffer.byteLength(chineseText, 'utf8')).toBeGreaterThan(MAX_PLAIN_TEXT_BLOCK_BYTES)
+
+    const sanitized = sanitizeConsolidationEvidenceText(chineseText)
+    expect(sanitized).toMatch(/^开头标记-/u)
+    expect(sanitized).toMatch(/\[omitted long text: \d+ bytes\]/u)
+    expect(sanitized).toMatch(/-结尾标记$/u)
+    expect(sanitized).not.toContain('\uFFFD')
   })
 })

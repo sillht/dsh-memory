@@ -26,8 +26,8 @@ export const DEFAULT_CONSOLIDATION_WORKER_CONFIG: ConsolidationWorkerConfig = {
   provider: 'deepseek-official',
   model: 'deepseek-v4-flash',
   maxTokens: 8_192,
-  timeoutMs: 120_000,
-  maxInputBytes: 131_072,
+  timeoutMs: 180_000,
+  maxInputBytes: 262_144,
 }
 
 /** Minimal Agent-scoped Host capabilities used during unpublished setup. */

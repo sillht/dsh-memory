@@ -373,8 +373,8 @@ describe('SessionConsolidationWorker', () => {
       provider: 'deepseek-official',
       model: 'deepseek-v4-flash',
       maxTokens: 8192,
-      timeoutMs: 120000,
-      maxInputBytes: 131072,
+      timeoutMs: 180000,
+      maxInputBytes: 262144,
     })
     expect(() => resolveConsolidationWorkerConfig({ provider: ' ' })).toThrow(/provider/)
     expect(() => resolveConsolidationWorkerConfig({ maxTokens: 0 })).toThrow(/maxTokens/)
