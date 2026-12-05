@@ -7,7 +7,10 @@ import type { MemoryWorkspaceRegistry } from './consolidation-workspace.ts'
 
 /** Current Agent identity made available to prompt and tool execution. */
 export interface MemoryAgent {
-  readonly session: { readonly header: { readonly cwd?: string } }
+  readonly session: {
+    readonly id?: string
+    readonly header: { readonly id?: string; readonly cwd?: string }
+  }
 }
 
 /** Prompt assembly context extended by dsh-agent. */

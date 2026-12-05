@@ -22,9 +22,9 @@ import {
   SessionConsolidationWorker,
 } from './consolidation-worker.ts'
 import { SessionConsolidator, SessionConsolidationError } from './session-consolidator.ts'
-import { ConsolidationCommitCoordinator, ConsolidationReceiptStore } from './consolidation-receipt.ts'
+import { ConsolidationCommitCoordinator, ConsolidationReceiptStore, InChatConsolidationStore } from './consolidation-receipt.ts'
 import { WorkerSessionPlanReplay } from './consolidation-replay.ts'
-import { SessionConsolidationRunner } from './consolidation-runner.ts'
+import { SessionConsolidationRunError, SessionConsolidationRunner } from './consolidation-runner.ts'
 import { ConsolidationDebugStore } from './consolidation-debug.ts'
 import {
   ConsolidationSettingsStore,
@@ -48,6 +48,7 @@ import {
   parseSessionListResponse,
   parseSessionConsolidatePayload,
   parseSessionConsolidateResponse,
+  parseSessionUnskipResponse,
   parseConsolidationModelCatalogResponse,
   parseConsolidationModelSelectPayload,
   parseConsolidationModelSelectResponse,
@@ -120,6 +121,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   store.initialize()
   const observations = new MemoryObservationRegistry(store)
   const receipts = new ConsolidationReceiptStore(join(store.root, 'reviews'))
+  const inChatMarkers = new InChatConsolidationStore(join(store.root, 'reviews'))
   const consolidationSettings = new ConsolidationSettingsStore(store.root, workerConfig)
   let workspaceRegistry: MemoryWorkspaceRegistry | undefined
   const workerWorkspace = new DedicatedConsolidationWorkspace(
@@ -162,7 +164,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   })
 
   ctx.inject(['tools'], (toolCtx) => {
-    toolCtx.tools.register(createMemoryUpdateTool(store, observations))
+    toolCtx.tools.register(createMemoryUpdateTool(store, observations, inChatMarkers))
   })
 
   ctx.inject(['sessionPersistence', 'agents'], (sessionCtx) => {
@@ -178,6 +180,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         }),
         excludesConsolidationWorkspace,
         isArchivedSession,
+        inChatMarkers,
       )
       sessionCatalog = catalog
       return () => {
@@ -232,7 +235,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       )
       const commits = new ConsolidationCommitCoordinator(store, consolidator, receipts)
       const replay = new WorkerSessionPlanReplay(persistence, consolidator)
-      const runner = new SessionConsolidationRunner(consolidator, worker, receipts, commits, replay, store, debug)
+      const runner = new SessionConsolidationRunner(consolidator, worker, receipts, commits, replay, store, debug, inChatMarkers)
       sessionWorker = worker
       sessionRunner = runner
       return () => {
@@ -269,7 +272,11 @@ export function apply(ctx: Context, config: Config = {}): void {
   })
 }
 
-function createMemoryUpdateTool(store: MarkdownMemoryStore, observations: MemoryObservationRegistry): unknown {
+function createMemoryUpdateTool(
+  store: MarkdownMemoryStore,
+  observations: MemoryObservationRegistry,
+  inChatMarkers?: InChatConsolidationStore,
+): unknown {
   return defineTool({
     name: 'memory_update',
     description: 'Replace Global memory or atomically update current-Workspace Markdown memory. The Host manages concurrency; never inspect or calculate revisions.',
@@ -363,6 +370,10 @@ function createMemoryUpdateTool(store: MarkdownMemoryStore, observations: Memory
       try {
         const result = await store.commitWorkspace({ scope, expectedRevision, changes })
         observations.advanceWorkspace(agent!, scope, expectedRevision, result.revision)
+        const sessionId = agent?.session.id ?? agent?.session.header.id
+        if (typeof sessionId === 'string' && sessionId.trim() !== '') {
+          inChatMarkers?.record(sessionId, scope.key)
+        }
         return { status: 'committed', scope: 'workspace', change_count: changes.length }
       } catch (error: unknown) {
         MemoryObservationRegistry.modelFacingError(error)
@@ -449,6 +460,28 @@ async function handleMemoryRpc(
           debugLoggingEnabled,
         }) }
       }
+      case 'sessions/skip': {
+        const input = parseSessionConsolidatePayload(payload)
+        const runner = getSessionRunner()
+        if (runner === undefined) return badRequest('Session consolidation is unavailable in this Host profile')
+        const result = await runner.skip(input.sessionId, signal)
+        const latestAttempt = result.receipt.attempts.at(-1)?.attempt ?? 0
+        return { ok: true, value: parseSessionConsolidateResponse({
+          status: result.outcome,
+          recovered: result.recovered,
+          reviewId: result.receipt.reviewId,
+          attempt: latestAttempt,
+          changeCount: result.receipt.changes.length,
+          debugLoggingEnabled: false,
+        }) }
+      }
+      case 'sessions/unskip': {
+        const input = parseSessionConsolidatePayload(payload)
+        const runner = getSessionRunner()
+        if (runner === undefined) return badRequest('Session consolidation is unavailable in this Host profile')
+        const result = await runner.unskip(input.sessionId, signal)
+        return { ok: true, value: parseSessionUnskipResponse(result) }
+      }
       case 'models/read': {
         parseEmptyPayload(payload)
         const llm = getLlmCatalog()
@@ -493,7 +526,10 @@ async function handleMemoryRpc(
     }
   } catch (error: unknown) {
     if (signal.aborted) return cancelled(signal)
-    if (error instanceof TypeError || error instanceof MemoryValidationError || error instanceof SessionConsolidationError) {
+    if (error instanceof TypeError
+      || error instanceof MemoryValidationError
+      || error instanceof SessionConsolidationError
+      || (error instanceof SessionConsolidationRunError && error.code === 'pending-recovery')) {
       return badRequest(error.message)
     }
     return {
@@ -535,6 +571,7 @@ export {
   ConsolidationCommitCoordinator,
   ConsolidationReceiptError,
   ConsolidationReceiptStore,
+  InChatConsolidationStore,
   proposalHash,
 } from './consolidation-receipt.ts'
 export {
@@ -612,6 +649,7 @@ export type {
   SessionSummary,
   SessionConsolidatePayload,
   SessionConsolidateResponse,
+  SessionUnskipResponse,
   ConsolidationModelSelection,
   ConsolidationModelView,
   ConsolidationModelProviderView,
