@@ -148,7 +148,7 @@ async function inputAndConsolidator(): Promise<{
   const global = await store.readGlobal()
   const input: SessionConsolidationInput = {
     reviewId: `review-${'a'.repeat(64)}`,
-    consolidatorVersion: 'm3-multistep-global-v5',
+    consolidatorVersion: 'm3-workspace-only-zh-v6',
     source: {
       sessionId: 'source-session',
       revision: 'source:a',
@@ -224,7 +224,7 @@ describe('SessionConsolidationWorker', () => {
     }])
     expect(host.suppressedRuntimeContext).toBe(1)
     expect(host.sections).toMatchObject([{ name: 'dsh-memory:consolidator', complete: true }])
-    expect(host.sections).toMatchObject([{ text: expect.stringContaining('Call memory_review_propose as needed') }])
+    expect(host.sections).toMatchObject([{ text: expect.stringContaining('按需调用 `memory_review_propose` 校验草稿') }])
     expect(host.restrictions).toEqual([{ allow: [] }])
     expect(host.tools.map(tool => tool.name)).toEqual([CONSOLIDATION_PROPOSAL_TOOL])
     expect(host.tools[0]?.parameters).toMatchObject({
@@ -247,7 +247,7 @@ describe('SessionConsolidationWorker', () => {
     expect(host.disposed).toBe(1)
 
     const replay = JSON.stringify(host.events)
-    expect(replay).toContain('consolidate durable memory')
+    expect(replay).toContain('【底层整理协议（勿随意删改）】')
     expect(replay).toContain('source-session')
     expect(replay).toContain('Remember the verification rule.')
     expect(replay).toContain(CONSOLIDATION_PROPOSAL_TOOL)
