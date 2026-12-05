@@ -58,7 +58,7 @@ Baseline 不提供历史对话；两种记忆模式先读取历史形成记忆�
 | Global / Workspace 隔离 | Global 保存跨项目偏好；项目事实只进入当前 Workspace |
 | Claude Code 式渐进披露 | 先提供 Global 记忆与当前 Workspace 索引，详细 Markdown 只在相关时按需打开 |
 | 安全写入 | Agent 与 Web UI 使用同一套写入机制，检测到并发修改时拒绝直接覆盖 |
-| Codex 式 Session 整理 | 从已结束且稳定的历史 Session 中筛选证据，再由独立整理 Agent 更新 Global 与来源 Workspace 记忆 |
+| Codex 式 Session 整理 | 从已结束且稳定的历史 Session 中筛选证据，由独立整理 Agent 仅更新来源 Workspace 记忆（全局记忆仅在对话内显式修改），并支持“忽略 / 撤销忽略”与“对话内已整理”自动标记 |
 | 可观察性 | 每次整理保存结果记录；可选 Debug 日志记录阶段和错误链，但不复制对话正文或凭据 |
 | 双语界面 | Memory 页面跟随 DSH Web 的中文或英文 locale |
 
