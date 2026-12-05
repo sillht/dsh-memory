@@ -31,11 +31,12 @@ async function setup(proposal: unknown = validProposal()): Promise<{
 }> {
   const root = mkdtempSync(join(tmpdir(), 'dsh-memory-receipt-'))
   roots.push(root)
+  const workspaceCwd = join(root, 'project')
   const store = new MarkdownMemoryStore(new Context(), join(root, 'memory'))
   store.initialize()
   let sourceRevision = 'source:a'
   const currentSnapshot = (): MemorySessionSnapshot => ({
-    header: { id: 'source-session', createdAt: 42, cwd: '/work/project' },
+    header: { id: 'source-session', createdAt: 42, cwd: workspaceCwd },
     revision: sourceRevision,
   })
   const consolidator = new SessionConsolidator(store, {
@@ -149,7 +150,7 @@ describe('ConsolidationCommitCoordinator', () => {
     expect(source).toContain('state: committed')
     expect(source).toContain('contentHash: sha256:')
     expect(source).not.toContain('Run the smallest relevant automated checks.')
-    expect(source).not.toContain('/work/project')
+    expect(source).not.toContain(request.input.workspace.scope.cwd)
   })
 
   it('records a normalized no-change without publishing a Workspace generation', async () => {
