@@ -234,7 +234,6 @@ describe('SessionConsolidationWorker', () => {
         required: true,
         items: {
           oneOf: [
-            { type: 'object', properties: { action: { const: 'replace-global' }, content: { type: 'string' } } },
             { type: 'object', properties: { action: { const: 'put' }, record: { type: 'object' } } },
             { type: 'object', properties: { action: { const: 'delete' }, name: { type: 'string' } } },
           ],

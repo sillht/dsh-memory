@@ -92,49 +92,61 @@ function validProposal(): unknown {
 }
 
 describe('ConsolidationCommitCoordinator', () => {
-  it('commits one proposal spanning Global and Workspace memory', async () => {
+  it('rejects replace-global proposals before entering the commit barrier', async () => {
     const proposal = validProposal() as { outcome: string; changes: unknown[] }
-    const setupResult = await setup({
+    await expect(setup({
       outcome: 'changes',
       changes: [{
         action: 'replace-global',
         content: '# Global Memory\n\n- Prefer concise answers.\n',
         evidence: [{ fromSeq: 0, toSeq: 0 }],
       }, ...proposal.changes],
-    })
-
-    const result = await setupResult.coordinator.commit(setupResult.request)
-    expect(result).toMatchObject({ outcome: 'committed' })
-    expect((await setupResult.store.readGlobal()).content).toContain('Prefer concise answers.')
-    expect((await setupResult.store.readWorkspace(setupResult.request.input.workspace.scope)).records)
-      .toMatchObject([{ name: 'verification-rule' }])
-    expect(result.receipt.changes.map(change => change.action)).toEqual(['replace-global', 'put'])
+    })).rejects.toThrow(/replace-global.*disabled/u)
   })
 
-  it('recovers when Global committed before a Workspace commit failure', async () => {
-    const proposal = validProposal() as { outcome: string; changes: unknown[] }
-    const setupResult = await setup({
-      outcome: 'changes',
-      changes: [{
-        action: 'replace-global',
-        content: '# Global Memory\n\n- Prefer concise answers.\n',
-        evidence: [{ fromSeq: 0, toSeq: 0 }],
-      }, ...proposal.changes],
-    })
-    const globalCommit = vi.spyOn(setupResult.store, 'commitGlobal')
-    const workspaceCommit = vi.spyOn(setupResult.store, 'commitWorkspace')
-    workspaceCommit.mockRejectedValueOnce(new Error('simulated Workspace crash'))
+  it('retains read compatibility for historical receipts containing replace-global changes', async () => {
+    const { receipts, request, store } = await setup()
+    const reviewId = request.input.reviewId
+    const directory = join(store.root, 'reviews')
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, `${reviewId}.md`), `---
+format: 1
+reviewId: ${reviewId}
+consolidatorVersion: m3-multistep-global-v5
+sourceSessionId: source-session
+sourceRevision: source:a
+coveredSeq:
+  from: 0
+  to: 0
+workspaceKey: ${request.input.workspace.scope.key}
+beforeRevision: ${request.input.workspace.revision}
+plannedAfterRevision: ${request.input.workspace.revision}
+state: committed
+attempts:
+  - attempt: 1
+    workerSessionId: session-memory-${reviewId}-attempt-1
+    provider: deepseek-official
+    model: deepseek-v4-flash
+    status: committed
+proposalHash: sha256:${'b'.repeat(64)}
+changes:
+  - action: replace-global
+    name: GLOBAL.md
+    contentHash: sha256:${'c'.repeat(64)}
+    evidence:
+      - fromSeq: 0
+        toSeq: 0
+createdAt: 2026-08-31T00:00:00.000Z
+completedAt: 2026-08-31T00:00:00.000Z
+---
+`, 'utf8')
 
-    await expect(setupResult.coordinator.commit(setupResult.request)).rejects.toThrow('simulated Workspace crash')
-    expect((await setupResult.store.readGlobal()).content).toContain('Prefer concise answers.')
-    expect(setupResult.receipts.read(setupResult.request.input.reviewId)?.state).toBe('committing')
-
-    await expect(setupResult.coordinator.commit(setupResult.request)).resolves.toMatchObject({
-      outcome: 'committed',
-      recovered: true,
+    const parsed = receipts.read(reviewId)
+    expect(parsed).toMatchObject({
+      reviewId,
+      state: 'committed',
+      changes: [{ action: 'replace-global', name: 'GLOBAL.md' }],
     })
-    expect(globalCommit).toHaveBeenCalledTimes(1)
-    expect(workspaceCommit).toHaveBeenCalledTimes(2)
   })
 
   it('writes a minimal committing intent before one CAS commit and completes the receipt', async () => {

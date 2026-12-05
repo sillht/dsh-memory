@@ -404,7 +404,7 @@ function createProposalTool(
 ): unknown {
   return defineTool({
     name: CONSOLIDATION_PROPOSAL_TOOL,
-    description: 'Validate or finalize a Global/Workspace memory proposal.',
+    description: 'Validate or finalize a Workspace memory proposal.',
     parameters: {
       final: {
         type: 'boolean',
@@ -417,18 +417,9 @@ function createProposalTool(
       },
       changes: {
         type: 'array',
-        description: 'Use action: replace-global, put, or delete.',
+        description: 'Use action: put or delete.',
         items: {
           oneOf: [
-            {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                action: { type: 'string', const: 'replace-global', required: true },
-                content: { type: 'string', required: true },
-                evidence: evidenceRangesSchema(),
-              },
-            },
             {
               type: 'object',
               additionalProperties: false,
