@@ -56,6 +56,8 @@ export type SessionReceiptState =
   | 'committing'
   | 'committed'
   | 'no-change'
+  | 'skipped'
+  | 'in-chat-committed'
   | 'cancelled'
   | 'source-changed'
   | 'target-conflict'
@@ -103,6 +105,11 @@ export interface SessionConsolidateResponse {
   attempt: number
   changeCount: number
   debugLoggingEnabled: boolean
+}
+
+export interface SessionUnskipResponse {
+  unskipped: boolean
+  reviewId: string | null
 }
 
 /** Memory-specific model route chosen from DSH's active model catalog. */
@@ -379,6 +386,17 @@ export function parseSessionConsolidateResponse(value: unknown): SessionConsolid
   }
 }
 
+/** Parse one session unskip response on both sides of the wire. */
+export function parseSessionUnskipResponse(value: unknown): SessionUnskipResponse {
+  const record = requireRecord(value, 'session unskip response')
+  requireExactKeys(record, ['unskipped', 'reviewId'], 'session unskip response')
+  if (typeof record.unskipped !== 'boolean') throw new TypeError('session unskip response.unskipped must be a boolean')
+  if (record.reviewId !== null && !isConsolidationReviewId(record.reviewId)) {
+    throw new TypeError('session unskip response.reviewId must be a review id or null')
+  }
+  return { unskipped: record.unskipped, reviewId: record.reviewId }
+}
+
 export function parseConsolidationModelCatalogResponse(value: unknown): ConsolidationModelCatalogResponse {
   const record = requireRecord(value, 'model catalog response')
   requireExactKeys(record, ['available', 'selection', 'debugEnabled', 'revision', 'providers', 'failures'], 'model catalog response')
@@ -603,7 +621,8 @@ function isSessionReceiptState(value: unknown): value is SessionReceiptState {
 }
 
 function isTerminalReceiptState(value: unknown): value is Exclude<SessionReceiptState, 'committing'> {
-  return value === 'committed' || value === 'no-change' || value === 'cancelled'
+  return value === 'committed' || value === 'no-change' || value === 'skipped' || value === 'in-chat-committed'
+    || value === 'cancelled'
     || value === 'source-changed' || value === 'target-conflict' || value === 'invalid-proposal'
     || value === 'provider-failed' || value === 'evidence-too-large' || value === 'internal-error'
 }

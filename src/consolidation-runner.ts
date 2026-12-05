@@ -4,10 +4,12 @@ import { ConsolidationProposalError } from './consolidation-proposal.ts'
 import {
   ConsolidationCommitCoordinator,
   createFailedConsolidationReceipt,
+  createMarkerConsolidationReceipt,
   type ConsolidationCommitResult,
   type ConsolidationReceipt,
   type ConsolidationReceiptState,
   type ConsolidationReceiptStore,
+  type InChatConsolidationStore,
 } from './consolidation-receipt.ts'
 import type { ConsolidationPlanReplay } from './consolidation-replay.ts'
 import {
@@ -24,6 +26,8 @@ import type { MarkdownMemoryStore } from './memory-store.ts'
 import type { ConsolidationDebugStore } from './consolidation-debug.ts'
 
 export type ConsolidationRunOutcome = ConsolidationCommitResult['outcome']
+  | 'skipped'
+  | 'in-chat-committed'
   | 'cancelled'
   | 'source-changed'
   | 'invalid-proposal'
@@ -52,6 +56,7 @@ export class SessionConsolidationRunner {
     private readonly replay: ConsolidationPlanReplay,
     private readonly memory: MarkdownMemoryStore,
     private readonly debug?: ConsolidationDebugStore,
+    private readonly inChatStore?: InChatConsolidationStore,
   ) {}
 
   async run(sessionId: string, signal?: AbortSignal): Promise<ConsolidationRunResult> {
@@ -60,7 +65,11 @@ export class SessionConsolidationRunner {
     const input = await this.consolidator.prepare(sessionId, signal)
     return this.receipts.withReviewLock(input.reviewId, async () => {
       const existing = this.receipts.read(input.reviewId)
-      if (existing?.state === 'committed' || existing?.state === 'no-change') {
+      if (existing?.state === 'committed'
+        || existing?.state === 'no-change'
+        || existing?.state === 'in-chat-committed'
+        || existing?.state === 'skipped') {
+        this.inChatStore?.clear(sessionId)
         return { outcome: existing.state, recovered: true, receipt: existing }
       }
       if (existing?.state === 'committing') {
@@ -90,7 +99,7 @@ export class SessionConsolidationRunner {
       })
       if (input.source.evidence.length === 0) {
         const plan = this.consolidator.planProposal(input, { outcome: 'no-change', changes: [] })
-        return this.commits.commitWithinReviewLock({
+        const committed = await this.commits.commitWithinReviewLock({
           input,
           plan,
           attempt,
@@ -98,6 +107,8 @@ export class SessionConsolidationRunner {
           workerConfig,
           ...(signal === undefined ? {} : { signal }),
         })
+        this.inChatStore?.clear(sessionId)
+        return committed
       }
       try {
         const produced = await this.worker.run(input, attempt, signal)
@@ -105,7 +116,7 @@ export class SessionConsolidationRunner {
           throw new SessionConsolidationRunError('worker-mismatch', 'worker returned an unexpected Session id')
         }
         try {
-          return await this.commits.commitWithinReviewLock({
+          const committed = await this.commits.commitWithinReviewLock({
             input,
             plan: produced.plan,
             attempt,
@@ -113,6 +124,8 @@ export class SessionConsolidationRunner {
             workerConfig,
             ...(signal === undefined ? {} : { signal }),
           })
+          this.inChatStore?.clear(sessionId)
+          return committed
         } catch (error: unknown) {
           if (this.receipts.read(input.reviewId)?.state === 'committing'
             || error instanceof SessionConsolidationError) throw error
@@ -133,6 +146,54 @@ export class SessionConsolidationRunner {
         this.receipts.write(receipt)
         return { outcome: state, recovered: false, receipt }
       }
+    })
+  }
+
+  /** Mark a stable Session as skipped for its current source revision without calling any model. */
+  async skip(sessionId: string, signal?: AbortSignal): Promise<ConsolidationRunResult> {
+    const pending = this.receipts.listCommittingBySourceSession(sessionId)[0]
+    if (pending !== undefined) {
+      throw new SessionConsolidationRunError('pending-recovery', 'cannot skip while a committing receipt is pending')
+    }
+    const input = await this.consolidator.prepare(sessionId, signal)
+    return this.receipts.withReviewLock(input.reviewId, async () => {
+      const existing = this.receipts.read(input.reviewId)
+      if (existing?.state === 'committed'
+        || existing?.state === 'no-change'
+        || existing?.state === 'in-chat-committed'
+        || existing?.state === 'skipped') {
+        this.inChatStore?.clear(sessionId)
+        return { outcome: existing.state, recovered: true, receipt: existing }
+      }
+      if (existing?.state === 'committing') {
+        throw new SessionConsolidationRunError('pending-recovery', 'cannot skip while a committing receipt is pending')
+      }
+      const receipt = createMarkerConsolidationReceipt({
+        reviewId: input.reviewId,
+        consolidatorVersion: input.consolidatorVersion,
+        sourceSessionId: input.source.sessionId,
+        sourceRevision: input.source.revision,
+        workspaceKey: input.workspace.scope.key,
+        workspaceRevision: input.workspace.revision,
+        state: 'skipped',
+      }, this.receipts.timestamp())
+      this.receipts.write(receipt)
+      this.inChatStore?.clear(sessionId)
+      return { outcome: 'skipped', recovered: false, receipt }
+    })
+  }
+
+  /** Remove a pure skipped receipt for the Session's current revision so it can be consolidated again. */
+  async unskip(sessionId: string, signal?: AbortSignal): Promise<{ readonly unskipped: boolean; readonly reviewId: string | null }> {
+    const pending = this.receipts.listCommittingBySourceSession(sessionId)[0]
+    if (pending !== undefined) {
+      throw new SessionConsolidationRunError('pending-recovery', 'cannot unskip while a committing receipt is pending')
+    }
+    const input = await this.consolidator.prepare(sessionId, signal)
+    return this.receipts.withReviewLock(input.reviewId, async () => {
+      this.inChatStore?.clear(sessionId)
+      const deleted = this.receipts.deleteSkipped(input.reviewId)
+      return { unskipped: deleted, reviewId: deleted ? input.reviewId : null }
     })
   }
 
@@ -182,7 +243,7 @@ function nextAttempt(receipt: ConsolidationReceipt | undefined): number {
 function classifyFailure(
   error: unknown,
   signal: AbortSignal | undefined,
-): Exclude<ConsolidationReceiptState, 'committing' | 'committed' | 'no-change' | 'target-conflict'> {
+): Exclude<ConsolidationReceiptState, 'committing' | 'committed' | 'no-change' | 'skipped' | 'in-chat-committed' | 'target-conflict'> {
   if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) return 'cancelled'
   if (error instanceof ConsolidationProposalError || error instanceof ConsolidationWorkerError) {
     return 'invalid-proposal'

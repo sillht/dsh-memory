@@ -1,7 +1,7 @@
 /** Atomic review receipts and the Workspace consolidation commit barrier. */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parse, stringify } from 'yaml'
 import type {
@@ -26,6 +26,8 @@ export type ConsolidationReceiptState =
   | 'committing'
   | 'committed'
   | 'no-change'
+  | 'skipped'
+  | 'in-chat-committed'
   | 'cancelled'
   | 'source-changed'
   | 'target-conflict'
@@ -89,7 +91,7 @@ export interface ConsolidationFailureInput {
   readonly attempt: number
   readonly workerSessionId: string
   readonly workerConfig: Pick<ConsolidationWorkerConfig, 'provider' | 'model'>
-  readonly state: Exclude<ConsolidationReceiptState, 'committing' | 'committed' | 'no-change' | 'target-conflict'>
+  readonly state: Exclude<ConsolidationReceiptState, 'committing' | 'committed' | 'no-change' | 'skipped' | 'in-chat-committed' | 'target-conflict'>
 }
 
 export class ConsolidationReceiptError extends Error {
@@ -151,6 +153,17 @@ export class ConsolidationReceiptStore {
     const validated = parseReceiptDocument(receipt, receipt.reviewId)
     mkdirSync(this.directory, { recursive: true })
     atomicWrite(this.pathFor(validated.reviewId), serializeReceipt(validated))
+  }
+
+  /** Delete a pure skipped receipt (no attempt history) so the Session can be consolidated again. */
+  deleteSkipped(reviewId: string): boolean {
+    assertReviewId(reviewId)
+    const existing = this.read(reviewId)
+    if (existing === undefined || existing.state !== 'skipped' || existing.attempts.length !== 0) {
+      return false
+    }
+    rmSync(this.pathFor(reviewId), { force: true })
+    return true
   }
 
   timestamp(): string {
@@ -618,9 +631,113 @@ function requireExactKeys(record: Record<string, unknown>, keys: readonly string
 
 function isReceiptState(value: unknown): value is ConsolidationReceiptState {
   return value === 'committing' || value === 'committed' || value === 'no-change'
+    || value === 'skipped' || value === 'in-chat-committed'
     || value === 'cancelled' || value === 'source-changed' || value === 'target-conflict'
     || value === 'invalid-proposal' || value === 'provider-failed' || value === 'evidence-too-large'
     || value === 'internal-error'
+}
+
+export interface MarkerConsolidationReceiptInput {
+  readonly reviewId: string
+  readonly consolidatorVersion: string
+  readonly sourceSessionId: string
+  readonly sourceRevision: string
+  readonly workspaceKey: string
+  readonly workspaceRevision: MemoryRevision
+  readonly state: 'skipped' | 'in-chat-committed'
+}
+
+/** Create a zero-attempt terminal receipt for user-skipped or in-chat-consolidated Sessions. */
+export function createMarkerConsolidationReceipt(
+  input: MarkerConsolidationReceiptInput,
+  timestamp: string,
+): ConsolidationReceipt {
+  const hash = `sha256:${createHash('sha256').update(input.state, 'utf8').digest('hex')}`
+  return {
+    format: RECEIPT_FORMAT,
+    reviewId: input.reviewId,
+    consolidatorVersion: input.consolidatorVersion,
+    sourceSessionId: input.sourceSessionId,
+    sourceRevision: input.sourceRevision,
+    coveredSeq: null,
+    workspaceKey: input.workspaceKey,
+    beforeRevision: input.workspaceRevision,
+    plannedAfterRevision: input.workspaceRevision,
+    state: input.state,
+    attempts: [],
+    proposalHash: hash,
+    changes: [],
+    createdAt: timestamp,
+    completedAt: timestamp,
+  }
+}
+
+export interface InChatConsolidationMarker {
+  readonly sessionId: string
+  readonly workspaceKey: string
+  readonly recordedAt: string
+}
+
+/** Durable pending markers for Sessions that committed Workspace memory during live chat. */
+export class InChatConsolidationStore {
+  private readonly filePath: string
+
+  constructor(
+    private readonly directory: string,
+    private readonly now: () => Date = () => new Date(),
+  ) {
+    this.filePath = join(directory, 'in-chat-markers.json')
+  }
+
+  record(sessionId: string, workspaceKey: string): void {
+    if (sessionId.trim() === '' || workspaceKey.trim() === '') return
+    const all = this.readAll()
+    all.set(sessionId, { sessionId, workspaceKey, recordedAt: this.now().toISOString() })
+    this.writeAll(all)
+  }
+
+  get(sessionId: string): InChatConsolidationMarker | undefined {
+    return this.readAll().get(sessionId)
+  }
+
+  clear(sessionId: string): void {
+    const all = this.readAll()
+    if (!all.delete(sessionId)) return
+    this.writeAll(all)
+  }
+
+  list(): ReadonlyMap<string, InChatConsolidationMarker> {
+    return this.readAll()
+  }
+
+  private readAll(): Map<string, InChatConsolidationMarker> {
+    if (!existsSync(this.filePath)) return new Map()
+    try {
+      const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as unknown
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return new Map()
+      const entries = new Map<string, InChatConsolidationMarker>()
+      for (const [sessionId, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) continue
+        const rec = value as Record<string, unknown>
+        if (typeof rec.workspaceKey === 'string' && rec.workspaceKey !== ''
+          && typeof rec.recordedAt === 'string' && rec.recordedAt !== '') {
+          entries.set(sessionId, { sessionId, workspaceKey: rec.workspaceKey, recordedAt: rec.recordedAt })
+        }
+      }
+      return entries
+    } catch {
+      return new Map()
+    }
+  }
+
+  private writeAll(entries: ReadonlyMap<string, InChatConsolidationMarker>): void {
+    mkdirSync(this.directory, { recursive: true })
+    const serialized: Record<string, { workspaceKey: string; recordedAt: string }> = {}
+    for (const [sessionId, marker] of entries) {
+      serialized[sessionId] = { workspaceKey: marker.workspaceKey, recordedAt: marker.recordedAt }
+    }
+    atomicWrite(this.filePath, `${JSON.stringify(serialized, null, 2)}\n`)
+  }
 }
 
 function assertReviewId(reviewId: string): void {

@@ -3,10 +3,14 @@
 import { foldSurface } from '@deepseek-ai/dsh-session'
 
 export const MAX_INLINE_CODE_BLOCK_BYTES = 4_096
+export const MAX_PLAIN_TEXT_BLOCK_BYTES = 6_144
+export const MAX_TOOL_ERROR_SUMMARY_CHARS = 300
+const PLAIN_TEXT_EDGE_BYTES = 2_048
 
 export interface ConsolidationEvidenceTool {
   readonly name: string
   readonly status: 'succeeded' | 'failed'
+  readonly errorSummary?: string
 }
 
 /** One compact turn whose range remains anchored to the authoritative source log. */
@@ -66,13 +70,14 @@ export function projectConsolidationEvidence(events: readonly unknown[]): Consol
   return turns
 }
 
-/** Text-only normalization that removes credentials and replaces very large fenced code blocks. */
+/** Text-only normalization that removes credentials, replaces oversized fenced code blocks, and folds huge plain text. */
 export function sanitizeConsolidationEvidenceText(value: string): string {
-  return redactCredentials(value).replace(/```[^\n]*\n[\s\S]*?```/gu, block => (
+  const foldedCode = redactCredentials(value).replace(/```[^\n]*\n[\s\S]*?```/gu, block => (
     Buffer.byteLength(block, 'utf8') > MAX_INLINE_CODE_BLOCK_BYTES
       ? `[omitted code block: ${Buffer.byteLength(block, 'utf8')} bytes]`
       : block
   ))
+  return foldOversizedPlainText(foldedCode)
 }
 
 function effectiveSurfaceNodes(events: readonly Record<string, unknown>[]): Set<number> {
@@ -107,7 +112,16 @@ function projectSurfaceEvent(
     const source = recordOf(message?.source)
     const callId = typeof source?.callId === 'string' ? source.callId : undefined
     const name = callId === undefined ? undefined : callNames.get(callId)
-    if (name !== undefined) turn.tools.push({ name, status: data?.error === undefined ? 'succeeded' : 'failed' })
+    if (name !== undefined) {
+      if (data?.error === undefined) {
+        turn.tools.push({ name, status: 'succeeded' })
+      } else {
+        const errorSummary = summarizeToolError(data.error)
+        turn.tools.push(errorSummary === undefined
+          ? { name, status: 'failed' }
+          : { name, status: 'failed', errorSummary })
+      }
+    }
   }
 }
 
@@ -183,4 +197,62 @@ function redactCredentials(value: string): string {
     .replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/giu, 'Bearer [REDACTED]')
     .replace(/(?:sk|key|token)-[A-Za-z0-9._-]{8,}/gu, '[REDACTED]')
     .replace(/((?:api[_-]?key|authorization|token)\s*[:=]\s*)[^\s,;]+/giu, '$1[REDACTED]')
+}
+
+function summarizeToolError(error: unknown): string | undefined {
+  let raw = ''
+  if (typeof error === 'string') {
+    raw = error
+  } else if (error instanceof Error) {
+    raw = error.message
+  } else {
+    const record = recordOf(error)
+    if (record !== undefined) {
+      if (typeof record.message === 'string') raw = record.message
+      else if (typeof record.error === 'string') raw = record.error
+      else {
+        try { raw = JSON.stringify(record) } catch { raw = String(error) }
+      }
+    } else if (error !== null && error !== undefined) {
+      raw = String(error)
+    }
+  }
+  const cleaned = redactCredentials(raw).replace(/\s+/gu, ' ').trim()
+  if (cleaned === '') return undefined
+  if (cleaned.length <= MAX_TOOL_ERROR_SUMMARY_CHARS) return cleaned
+  return cleaned.slice(-MAX_TOOL_ERROR_SUMMARY_CHARS)
+}
+
+function foldOversizedPlainText(value: string): string {
+  const totalBytes = Buffer.byteLength(value, 'utf8')
+  if (totalBytes <= MAX_PLAIN_TEXT_BLOCK_BYTES) return value
+  const head = takeUtf8Prefix(value, PLAIN_TEXT_EDGE_BYTES)
+  const tail = takeUtf8Suffix(value, PLAIN_TEXT_EDGE_BYTES)
+  const omittedBytes = Math.max(0, totalBytes - Buffer.byteLength(head, 'utf8') - Buffer.byteLength(tail, 'utf8'))
+  return `${head}\n[omitted long text: ${omittedBytes} bytes]\n${tail}`
+}
+
+function takeUtf8Prefix(value: string, maxBytes: number): string {
+  let bytes = 0
+  let result = ''
+  for (const ch of value) {
+    const size = Buffer.byteLength(ch, 'utf8')
+    if (bytes + size > maxBytes) break
+    result += ch
+    bytes += size
+  }
+  return result
+}
+
+function takeUtf8Suffix(value: string, maxBytes: number): string {
+  const chars = Array.from(value)
+  let bytes = 0
+  let start = chars.length
+  for (let i = chars.length - 1; i >= 0; i -= 1) {
+    const size = Buffer.byteLength(chars[i]!, 'utf8')
+    if (bytes + size > maxBytes) break
+    bytes += size
+    start = i
+  }
+  return chars.slice(start).join('')
 }

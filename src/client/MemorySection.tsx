@@ -8,6 +8,7 @@ import type {
   MemoryStatus,
   SessionIneligibleReason,
   SessionConsolidateResponse,
+  SessionUnskipResponse,
   SessionListResponse,
   SessionReceiptState,
   SessionSummary,
@@ -33,6 +34,8 @@ export interface MemoryApi {
   commitWorkspace(input: WorkspaceCommitPayload, signal?: AbortSignal): Promise<WorkspaceCommitResponse>
   listSessions(signal?: AbortSignal): Promise<SessionListResponse>
   consolidateSession(sessionId: string, signal?: AbortSignal): Promise<SessionConsolidateResponse>
+  skipSession(sessionId: string, signal?: AbortSignal): Promise<SessionConsolidateResponse>
+  unskipSession(sessionId: string, signal?: AbortSignal): Promise<SessionUnskipResponse>
   readModels(signal?: AbortSignal): Promise<ConsolidationModelCatalogResponse>
   selectModel(input: {
     expectedRevision: MemoryRevision
@@ -81,7 +84,23 @@ export function formatSessionCreatedAt(createdAt: number): string {
 /** Whether the current stable Session revision already has a successful terminal review. */
 export function sessionIsConsolidated(session: SessionSummary): boolean {
   if (!session.eligible || session.latestReceipt?.current !== true) return false
-  return session.latestReceipt.state === 'committed' || session.latestReceipt.state === 'no-change'
+  return session.latestReceipt.state === 'committed'
+    || session.latestReceipt.state === 'no-change'
+    || session.latestReceipt.state === 'in-chat-committed'
+}
+
+/** Whether the current stable Session revision was consolidated in live chat. */
+export function sessionIsInChatConsolidated(session: SessionSummary): boolean {
+  return session.eligible
+    && session.latestReceipt?.current === true
+    && session.latestReceipt.state === 'in-chat-committed'
+}
+
+/** Whether the current stable Session revision was explicitly skipped by the user. */
+export function sessionIsSkipped(session: SessionSummary): boolean {
+  return session.eligible
+    && session.latestReceipt?.current === true
+    && session.latestReceipt.state === 'skipped'
 }
 
 const UNASSIGNED_SESSION_WORKSPACE = 'unassigned'
@@ -219,6 +238,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   const [sessions, setSessions] = useState<SessionListResponse>()
   const [selectedSessionWorkspaceKey, setSelectedSessionWorkspaceKey] = useState<string>()
   const [consolidatingSessionId, setConsolidatingSessionId] = useState<string>()
+  const [sessionActionKind, setSessionActionKind] = useState<'consolidate' | 'skip' | 'unskip'>()
   const [consolidationResult, setConsolidationResult] = useState<{ sessionId: string; result: SessionConsolidateResponse }>()
   const [modelBusy, setModelBusy] = useState(false)
   const [modelCatalog, setModelCatalog] = useState<ConsolidationModelCatalogResponse>()
@@ -347,6 +367,9 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
     setConsolidationResult(undefined)
     setError(undefined)
     try {
+      setConsolidatingSessionId(sessionId)
+      setSessionActionKind('consolidate')
+      setError(undefined)
       const result = await props.api.consolidateSession(sessionId)
       setConsolidationResult({ sessionId, result })
       await refreshSessions()
@@ -354,6 +377,39 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
       setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
     } finally {
       setConsolidatingSessionId(undefined)
+      setSessionActionKind(undefined)
+    }
+  }
+
+  const skipSession = async (sessionId: string): Promise<void> => {
+    setConsolidatingSessionId(sessionId)
+    setSessionActionKind('skip')
+    setError(undefined)
+    try {
+      const result = await props.api.skipSession(sessionId)
+      setConsolidationResult({ sessionId, result })
+      await refreshSessions()
+    } catch (cause: unknown) {
+      setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
+    } finally {
+      setConsolidatingSessionId(undefined)
+      setSessionActionKind(undefined)
+    }
+  }
+
+  const unskipSession = async (sessionId: string): Promise<void> => {
+    setConsolidatingSessionId(sessionId)
+    setSessionActionKind('unskip')
+    setError(undefined)
+    try {
+      await props.api.unskipSession(sessionId)
+      setConsolidationResult(undefined)
+      await refreshSessions()
+    } catch (cause: unknown) {
+      setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
+    } finally {
+      setConsolidatingSessionId(undefined)
+      setSessionActionKind(undefined)
     }
   }
 
@@ -727,14 +783,20 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                           </div>
                           <span style={sessionIsConsolidated(session)
                             ? memorySectionStyles.consolidatedBadge
-                            : session.eligible
-                              ? memorySectionStyles.eligibleBadge
-                              : memorySectionStyles.ineligibleBadge}>
-                            {sessionIsConsolidated(session)
-                              ? t('sessionConsolidated')
+                            : sessionIsSkipped(session)
+                              ? memorySectionStyles.ineligibleBadge
                               : session.eligible
-                                ? t('sessionEligible')
-                                : t(sessionReasonKey(session.reason))}
+                                ? memorySectionStyles.eligibleBadge
+                                : memorySectionStyles.ineligibleBadge}>
+                            {sessionIsInChatConsolidated(session)
+                              ? t('sessionInChatConsolidated')
+                              : sessionIsConsolidated(session)
+                                ? t('sessionConsolidated')
+                                : sessionIsSkipped(session)
+                                  ? t('sessionSkipped')
+                                  : session.eligible
+                                    ? t('sessionEligible')
+                                    : t(sessionReasonKey(session.reason))}
                           </span>
                         </header>
                         <div style={memorySectionStyles.sessionMeta}>
@@ -766,16 +828,44 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                                 : null}
                             </>
                           : null}
-                        {session.eligible ? (
+                        {session.eligible && !sessionIsConsolidated(session) ? (
                           <div style={memorySectionStyles.actions}>
-                            <MemoryButton
-                              variant="primary"
-                              style={memorySectionStyles.primaryButton}
-                              disabled={consolidatingSessionId !== undefined || sessionIsConsolidated(session)}
-                              onClick={() => { void consolidateSession(session.sessionId) }}
-                            >
-                              {consolidatingSessionId === session.sessionId ? t('sessionConsolidating') : t('sessionConsolidate')}
-                            </MemoryButton>
+                            {sessionIsSkipped(session) ? (
+                              <MemoryButton
+                                type="button"
+                                style={memorySectionStyles.button}
+                                disabled={consolidatingSessionId !== undefined}
+                                onClick={() => { void unskipSession(session.sessionId) }}
+                              >
+                                {consolidatingSessionId === session.sessionId && sessionActionKind === 'unskip'
+                                  ? t('sessionUnskipping')
+                                  : t('sessionUnskip')}
+                              </MemoryButton>
+                            ) : (
+                              <>
+                                <MemoryButton
+                                  type="button"
+                                  style={memorySectionStyles.button}
+                                  disabled={consolidatingSessionId !== undefined}
+                                  onClick={() => { void skipSession(session.sessionId) }}
+                                >
+                                  {consolidatingSessionId === session.sessionId && sessionActionKind === 'skip'
+                                    ? t('sessionSkipping')
+                                    : t('sessionSkip')}
+                                </MemoryButton>
+                                <MemoryButton
+                                  type="button"
+                                  variant="primary"
+                                  style={memorySectionStyles.primaryButton}
+                                  disabled={consolidatingSessionId !== undefined}
+                                  onClick={() => { void consolidateSession(session.sessionId) }}
+                                >
+                                  {consolidatingSessionId === session.sessionId && sessionActionKind === 'consolidate'
+                                    ? t('sessionConsolidating')
+                                    : t('sessionConsolidate')}
+                                </MemoryButton>
+                              </>
+                            )}
                           </div>
                         ) : null}
                       </article>
@@ -971,6 +1061,8 @@ function sessionReceiptStateKey(state: SessionReceiptState): MemoryLocaleKey {
     case 'committing': return 'sessionStateCommitting'
     case 'committed': return 'sessionStateCommitted'
     case 'no-change': return 'sessionStateNoChange'
+    case 'skipped': return 'sessionStateSkipped'
+    case 'in-chat-committed': return 'sessionStateInChatCommitted'
     case 'cancelled': return 'sessionStateCancelled'
     case 'source-changed': return 'sessionStateSourceChanged'
     case 'target-conflict': return 'sessionStateTargetConflict'

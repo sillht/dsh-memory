@@ -1,7 +1,13 @@
 /** Read-only Session eligibility projection for the Memory settings page. */
 
 import type { MarkdownMemoryStore } from './memory-store.ts'
-import type { ConsolidationReceipt, ConsolidationReceiptStore } from './consolidation-receipt.ts'
+import {
+  createMarkerConsolidationReceipt,
+  type ConsolidationReceipt,
+  type ConsolidationReceiptStore,
+  type InChatConsolidationStore,
+} from './consolidation-receipt.ts'
+import { CONSOLIDATOR_VERSION, reviewIdOf } from './session-consolidator.ts'
 import type {
   MemoryAgentRegistry,
   MemorySessionProjectionCache,
@@ -25,6 +31,8 @@ export class SessionCatalog {
     } = () => ({}),
     private readonly excludeCwd: (cwd: string | undefined) => boolean = () => false,
     private readonly isArchived: (sessionId: string) => boolean = () => false,
+    private readonly inChatStore?: InChatConsolidationStore,
+    private readonly consolidatorVersion = CONSOLIDATOR_VERSION,
   ) {}
 
   /** Observe each snapshot twice and classify only unchanged, non-live Sessions as eligible. */
@@ -39,6 +47,7 @@ export class SessionCatalog {
     const unique = uniqueById(first).filter(snapshot => !isConsolidationWorkerSessionId(snapshot.header.id)
       && !this.excludeCwd(snapshot.header.cwd)
       && !this.isArchived(snapshot.header.id))
+    await this.promoteInChatMarkersIfReady(unique, secondById, duplicateFirstIds, signal)
     const latestReceipts = this.receipts?.latestBySourceSessions(new Map(
       unique.map(snapshot => [snapshot.header.id, snapshot.revision]),
     ))
@@ -113,6 +122,60 @@ export class SessionCatalog {
       attempt: receipt.attempts.at(-1)?.attempt ?? 0,
       current: receipt.sourceRevision === snapshot.revision,
       completedAt: receipt.completedAt ?? null,
+    }
+  }
+
+  private async promoteInChatMarkersIfReady(
+    unique: readonly MemorySessionSnapshot[],
+    secondById: ReadonlyMap<string, readonly MemorySessionSnapshot[]>,
+    duplicateFirstIds: ReadonlySet<string>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (this.inChatStore === undefined || this.receipts === undefined) return
+    const markers = this.inChatStore.list()
+    if (markers.size === 0) return
+
+    for (const snapshot of unique) {
+      signal?.throwIfAborted()
+      const marker = markers.get(snapshot.header.id)
+      if (marker === undefined) continue
+      if (this.agents.get(snapshot.header.id) !== undefined) continue
+      if (snapshot.header.cwd === undefined) continue
+      const matching = secondById.get(snapshot.header.id)
+      if (duplicateFirstIds.has(snapshot.header.id)
+        || matching?.length !== 1
+        || matching[0]?.revision !== snapshot.revision) {
+        continue
+      }
+      let scope: ReturnType<MarkdownMemoryStore['scopeForCwd']>
+      try {
+        scope = this.store.scopeForCwd(snapshot.header.cwd)
+      } catch {
+        continue
+      }
+      if (scope.key !== marker.workspaceKey) {
+        this.inChatStore.clear(snapshot.header.id)
+        continue
+      }
+      const reviewId = reviewIdOf(this.consolidatorVersion, snapshot, scope.key)
+      await this.receipts.withReviewLock(reviewId, async () => {
+        if (this.receipts!.read(reviewId) !== undefined) {
+          this.inChatStore!.clear(snapshot.header.id)
+          return
+        }
+        const workspace = await this.store.readWorkspace(scope)
+        const receipt = createMarkerConsolidationReceipt({
+          reviewId,
+          consolidatorVersion: this.consolidatorVersion,
+          sourceSessionId: snapshot.header.id,
+          sourceRevision: snapshot.revision,
+          workspaceKey: scope.key,
+          workspaceRevision: workspace.revision,
+          state: 'in-chat-committed',
+        }, this.receipts!.timestamp())
+        this.receipts!.write(receipt)
+        this.inChatStore!.clear(snapshot.header.id)
+      })
     }
   }
 }

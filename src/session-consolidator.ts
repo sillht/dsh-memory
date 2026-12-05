@@ -23,7 +23,7 @@ import {
 import type { MemoryRevision } from './protocol.ts'
 
 /** Versioned semantics included in every deterministic review identity. */
-export const CONSOLIDATOR_VERSION = 'm3-multistep-global-v5'
+export const CONSOLIDATOR_VERSION = 'm3-workspace-only-zh-v6'
 
 export type SessionConsolidationErrorCode =
   | 'not-found'
@@ -224,7 +224,7 @@ function sameSnapshot(left: MemorySessionSnapshot, right: MemorySessionSnapshot)
     && left.header.cwd === right.header.cwd
 }
 
-function reviewIdOf(version: string, snapshot: MemorySessionSnapshot, workspaceKey: string): string {
+export function reviewIdOf(version: string, snapshot: MemorySessionSnapshot, workspaceKey: string): string {
   const hash = createHash('sha256')
   for (const value of [version, snapshot.header.id, snapshot.revision, workspaceKey]) {
     const bytes = Buffer.from(value, 'utf8')

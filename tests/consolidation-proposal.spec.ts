@@ -53,20 +53,19 @@ async function workspace(): Promise<{
 }
 
 describe('consolidation proposal planning', () => {
-  it('previews a Global replacement alongside Workspace changes', async () => {
+  it('rejects replace-global proposals so session consolidation can only modify Workspace records', async () => {
     const target = await workspace()
     const global = await target.store.readGlobal()
-    const planned = parseConsolidationProposal({
+    expect(() => parseConsolidationProposal({
       outcome: 'changes',
       changes: [{
         action: 'replace-global',
         content: `${global.content}\n- Prefer concise answers.`,
         evidence: [{ fromSeq: 0, toSeq: 0 }],
       }],
-    }, { sourceEvidence: evidence, global, workspace: target.view })
-
-    expect(planned.globalPreview).toMatchObject({ changed: true, content: expect.stringContaining('Prefer concise answers') })
-    expect(planned.preview).toMatchObject({ changed: false, revision: target.view.revision })
+    }, { sourceEvidence: evidence, global, workspace: target.view })).toThrow(
+      /replace-global.*disabled; session consolidation can only modify Workspace records/u,
+    )
   })
 
   it('closes the schema, canonicalizes changes, and previews the committed revision', async () => {

@@ -133,15 +133,9 @@ function parseChange(
   const label = `proposal.changes[${index}]`
   const change = requireRecord(value, label)
   if (change.action === 'replace-global') {
-    requireExactKeys(change, ['action', 'content', 'evidence'], label)
-    if (typeof change.content !== 'string') {
-      throw new ConsolidationProposalError(`${label}.content must be a string`)
-    }
-    return {
-      action: 'replace-global',
-      content: change.content,
-      evidence: parseEvidence(change.evidence, `${label}.evidence`, allowedEvidence),
-    }
+    throw new ConsolidationProposalError(
+      `${label}.action "replace-global" is disabled; session consolidation can only modify Workspace records`,
+    )
   }
   if (change.action === 'put') {
     requireExactKeys(change, ['action', 'record', 'evidence'], label)
@@ -162,7 +156,7 @@ function parseChange(
       evidence: parseEvidence(change.evidence, `${label}.evidence`, allowedEvidence),
     }
   }
-  throw new ConsolidationProposalError(`${label}.action must be replace-global, put, or delete`)
+  throw new ConsolidationProposalError(`${label}.action must be put or delete`)
 }
 
 function parseRecord(value: unknown, label: string): WorkspaceMemory {

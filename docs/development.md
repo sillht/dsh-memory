@@ -90,6 +90,9 @@ dsh web --no-open
 13. 在 DSH 原生 Session 页面归档一个普通 Session，刷新 Memory 的“会话整理”，确认该 Session 完全消失；直接调用其 `sessions/consolidate` 也应在创建 worker 或调用模型前被拒绝。未归档 Session 仍正常显示。
 14. 选择一段同时包含跨项目偏好和当前项目事实的 Session，整理后分别检查“全局记忆”和“工作区记忆”及其 Markdown 文件；项目事实不应进入 Global，两个页面的结果应与 receipt 变化数一致。
 15. 如需确认多轮修正链路，开启 Debug 后使用会先产生非法 draft 的测试模型；确认同一 attempt 的 `proposalCalls` 增加、非法 draft 得到 rejected 结果，随后合法的 `final=true` proposal 才结束 worker。正常模型可以在一轮内直接完成，不强制产生多轮调用。
+16. 在“会话整理”中选择一个待整理会话，点击“忽略”，确认零模型调用即变为“已忽略”徽章且原聊天记录未被删除；再点击“撤销忽略”，确认立即恢复为可整理状态并重新展示“忽略”与“整理会话”按钮。
+17. 在 DSH 对话中让 Agent 调用 `memory_update`（`update_workspace`）写入工作区记忆，待会话结束后刷新“会话整理”，确认自动显示“对话内已整理”徽章并隐藏操作按钮；若随后继续在该会话中追问导致 `sourceRevision` 变化，确认重新恢复为可整理状态。
+18. 触发一次会话整理，确认不会修改 `GLOBAL.md`，仅更新对应工作区记忆；且失败工具报错若含 `data.error`，整理证据会保留脱敏后的末尾 ≤300 字符摘要。
 
 Host entry 受 Node ESM module cache 影响，修改后必须重启 Web。Client bundle 变更需要重建、重新安装并刷新页面。
 

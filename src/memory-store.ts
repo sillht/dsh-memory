@@ -31,8 +31,6 @@ const DEFAULT_GLOBAL = `# Global Memory
 ## User Profile
 
 ## User Preferences
-
-## General Tips
 `
 
 /** Allowed Workspace record categories. */

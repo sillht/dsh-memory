@@ -7,6 +7,7 @@ import {
   parseMemoryStatus,
   parseSessionListResponse,
   parseSessionConsolidateResponse,
+  parseSessionUnskipResponse,
   parseConsolidationModelCatalogResponse,
   parseConsolidationModelSelectResponse,
   parseWorkspaceCommitResponse,
@@ -89,6 +90,12 @@ function createMemoryApi(connection: BrowserConnection): MemoryApi {
     listSessions: async signal => parseSessionListResponse(await call('sessions/list', {}, signal)),
     consolidateSession: async (sessionId, signal) => parseSessionConsolidateResponse(
       await call('sessions/consolidate', { sessionId }, signal),
+    ),
+    skipSession: async (sessionId, signal) => parseSessionConsolidateResponse(
+      await call('sessions/skip', { sessionId }, signal),
+    ),
+    unskipSession: async (sessionId, signal) => parseSessionUnskipResponse(
+      await call('sessions/unskip', { sessionId }, signal),
     ),
     readModels: async signal => parseConsolidationModelCatalogResponse(await call('models/read', {}, signal)),
     selectModel: async (input, signal) => parseConsolidationModelSelectResponse(await call('models/select', input, signal)),

@@ -63,6 +63,7 @@ async function setup(events: readonly unknown[] = [
   } },
 ]): Promise<{
   store: MarkdownMemoryStore
+  workspaceCwd: string
   consolidator: SessionConsolidator
   receipts: ConsolidationReceiptStore
   commits: ConsolidationCommitCoordinator
@@ -72,11 +73,12 @@ async function setup(events: readonly unknown[] = [
 }> {
   const root = mkdtempSync(join(tmpdir(), 'dsh-memory-runner-'))
   roots.push(root)
+  const workspaceCwd = join(root, 'project')
   const store = new MarkdownMemoryStore(new Context(), join(root, 'memory'))
   store.initialize()
   let sourceRevision = 'source:a'
   const snapshot = (): MemorySessionSnapshot => ({
-    header: { id: 'source-session', createdAt: 42, cwd: '/work/project' },
+    header: { id: 'source-session', createdAt: 42, cwd: workspaceCwd },
     revision: sourceRevision,
   })
   const consolidator = new SessionConsolidator(store, {
@@ -108,6 +110,7 @@ async function setup(events: readonly unknown[] = [
   }
   return {
     store,
+    workspaceCwd,
     consolidator,
     receipts,
     commits,
@@ -146,13 +149,13 @@ function validProposal(): unknown {
 
 describe('SessionConsolidationRunner', () => {
   it('runs one worker attempt and commits its plan through the receipt barrier', async () => {
-    const { runner, worker, store } = await setup()
+    const { runner, worker, store, workspaceCwd } = await setup()
     const result = await runner.run('source-session')
 
     expect(result).toMatchObject({ outcome: 'committed', recovered: false })
     expect(result.receipt.attempts).toMatchObject([{ attempt: 1, status: 'committed' }])
     expect(worker.calls).toBe(1)
-    expect((await store.readWorkspace(store.scopeForCwd('/work/project'))).records)
+    expect((await store.readWorkspace(store.scopeForCwd(workspaceCwd))).records)
       .toMatchObject([{ name: 'verification-rule' }])
   })
 
