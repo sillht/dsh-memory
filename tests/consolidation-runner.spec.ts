@@ -41,6 +41,7 @@ class FakeWorker implements ConsolidationWorkerDriver {
     maxTokens: 8192,
     timeoutMs: 120000,
     maxInputBytes: 131072,
+    persistWorkerSessions: false,
   }
   calls = 0
 
@@ -318,5 +319,36 @@ describe('SessionConsolidationRunner', () => {
     const genericFailed = await generic.runner.run('source-session')
     expect(genericFailed.outcome).toBe('provider-failed')
     expect(generic.worker.calls).toBe(1)
+  })
+
+  it('falls back to a fresh consolidation when stealth mode encounters a stale committing receipt without replay session', async () => {
+    const { worker, commits, consolidator, receipts, store } = await setup()
+    const missingReplay: ConsolidationPlanReplay = {
+      async loadPlan() { throw new Error('worker session not found') },
+      async loadRecoveryPlan() { throw new Error('worker session not found') },
+    }
+    const runner = new SessionConsolidationRunner(consolidator, worker, receipts, commits, missingReplay, store)
+    const input = await consolidator.prepare('source-session')
+    const plan = consolidator.planProposal(input, validProposal())
+    const original = store.commitWorkspace.bind(store)
+    store.commitWorkspace = async () => { throw new Error('simulated crash before publish') }
+    await expect(commits.commit({
+      input,
+      plan,
+      attempt: 1,
+      workerSessionId: workerSessionIdOf(input.reviewId, 1),
+      workerConfig: worker.config,
+    })).rejects.toThrow('simulated crash before publish')
+    store.commitWorkspace = original
+    expect(receipts.read(input.reviewId)?.state).toBe('committing')
+
+    // Replay has no persisted worker session in stealth mode; runner should recover by re-running cleanly.
+    worker.setBehavior(async (nextInput, attempt) => ({
+      workerSessionId: workerSessionIdOf(nextInput.reviewId, attempt),
+      plan: consolidator.planProposal(nextInput, validProposal()),
+    }))
+    const recovered = await runner.run('source-session')
+    expect(recovered.outcome).toBe('committed')
+    expect(worker.calls).toBe(1)
   })
 })

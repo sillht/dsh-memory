@@ -196,7 +196,7 @@ describe('SessionConsolidationWorker', () => {
       consolidator,
       host.agents,
       host.sessions,
-      {},
+      { persistWorkerSessions: true },
       undefined,
       {
         async prepare() {
@@ -263,6 +263,7 @@ describe('SessionConsolidationWorker', () => {
       consolidator,
       invalidHost.agents,
       invalidHost.sessions,
+      { persistWorkerSessions: true },
     ).run(input, 1)).rejects.toMatchObject({ code: 'missing-proposal' })
     expect(invalidHost.modelRequests).toBe(2)
     expect(invalidHost.flushes).toHaveLength(1)
@@ -284,7 +285,12 @@ describe('SessionConsolidationWorker', () => {
   it('fails a prose-only response after the first step and still flushes the worker Session', async () => {
     const { input, consolidator } = await inputAndConsolidator()
     const host = new FakeWorkerHost({ kind: 'missing' })
-    await expect(new SessionConsolidationWorker(consolidator, host.agents, host.sessions).run(input, 1))
+    await expect(new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      host.sessions,
+      { persistWorkerSessions: true },
+    ).run(input, 1))
       .rejects.toEqual(expect.objectContaining<Partial<ConsolidationWorkerError>>({ code: 'missing-proposal' }))
     expect(host.modelRequests).toBe(2)
     expect(host.flushes).toHaveLength(1)
@@ -295,7 +301,12 @@ describe('SessionConsolidationWorker', () => {
     const { input, consolidator } = await inputAndConsolidator()
     const host = new FakeWorkerHost({ kind: 'valid', proposal: validProposal })
     const sessions = { flush: async () => false }
-    await expect(new SessionConsolidationWorker(consolidator, host.agents, sessions).run(input, 1))
+    await expect(new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      sessions,
+      { persistWorkerSessions: true },
+    ).run(input, 1))
       .rejects.toMatchObject({ name: 'ConsolidationWorkerRuntimeError', code: 'flush' })
     expect(host.disposed).toBe(1)
   })
@@ -307,7 +318,7 @@ describe('SessionConsolidationWorker', () => {
       consolidator,
       host.agents,
       host.sessions,
-      {},
+      { persistWorkerSessions: true },
       undefined,
       { async prepare() { throw new Error('workspace unavailable') } },
     ).run(input, 1)).rejects.toMatchObject({ code: 'workspace' })
@@ -318,7 +329,7 @@ describe('SessionConsolidationWorker', () => {
       consolidator,
       attachHost.agents,
       attachHost.sessions,
-      {},
+      { persistWorkerSessions: true },
       undefined,
       {
         async prepare() {
@@ -336,10 +347,58 @@ describe('SessionConsolidationWorker', () => {
   it('preserves a contained agent error as a Provider failure', async () => {
     const { input, consolidator } = await inputAndConsolidator()
     const host = new FakeWorkerHost({ kind: 'provider-failed', error: new Error('upstream unavailable') })
-    await expect(new SessionConsolidationWorker(consolidator, host.agents, host.sessions).run(input, 1))
+    await expect(new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      host.sessions,
+      { persistWorkerSessions: true },
+    ).run(input, 1))
       .rejects.toMatchObject({ name: 'ConsolidationProviderError' })
     expect(host.flushes).toHaveLength(1)
     expect(host.disposed).toBe(1)
+  })
+
+  it('runs in stealth mode by default: skips flush/attach and cleans ephemeral artifacts after dispose', async () => {
+    const { input, consolidator } = await inputAndConsolidator()
+    const host = new FakeWorkerHost({ kind: 'valid', proposal: validProposal })
+    const order: string[] = []
+    const originalCreate = host.agents.create.bind(host.agents)
+    host.agents.create = async (options) => {
+      const handle = await originalCreate(options)
+      return {
+        agent: handle.agent,
+        async dispose() {
+          await handle.dispose()
+          order.push('dispose')
+        },
+      }
+    }
+    const attached: string[] = []
+    const result = await new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      host.sessions,
+      {},
+      undefined,
+      {
+        async prepare() {
+          return {
+            cwd: '/work/memory-consolidation',
+            attachSession: async (sessionId) => { attached.push(sessionId) },
+          }
+        },
+      },
+      undefined,
+      (workerSessionId) => {
+        order.push(`cleanup:${workerSessionId}`)
+      },
+    ).run(input, 1)
+
+    expect(result.plan.preview.changed).toBe(true)
+    expect(host.flushes).toHaveLength(0)
+    expect(attached).toHaveLength(0)
+    expect(host.disposed).toBe(1)
+    expect(order).toEqual(['dispose', `cleanup:${result.workerSessionId}`])
   })
 
   it('rejects an oversized filtered input before creating an Agent', async () => {

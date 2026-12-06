@@ -101,6 +101,8 @@ export const en = {
   debugEnabled: 'Write detailed debug logs',
   debugHelp: 'Off by default. Enable only while troubleshooting; logs contain operational details and error stacks, but not conversation or memory content.',
   debugLocation: 'While enabled, detailed attempt logs are stored locally under {path}.',
+  persistWorkerSessionsEnabled: 'Keep consolidation audit Sessions',
+  persistWorkerSessionsHelp: 'Off by default (stealth mode). Consolidation runs in memory without creating Sessions or a Memory Consolidation Workspace. Enable only if you need to inspect raw worker transcripts.',
   loopbackOnly: 'This page is available only from the loopback Web host.',
   conflict: 'GLOBAL.md changed since this page loaded. Refresh before saving again.',
 } as const
@@ -208,6 +210,8 @@ export const zh: { [Key in MemoryLocaleKey]: string } = {
   debugEnabled: '记录详细调试日志',
   debugHelp: '默认关闭，仅在排查问题时开启。日志包含运行阶段和错误堆栈，不包含会话正文或记忆正文。',
   debugLocation: '开启后，详细日志会保存在本机 {path} 下。',
+  persistWorkerSessionsEnabled: '保留整理审计会话',
+  persistWorkerSessionsHelp: '默认关闭（隐形整理）。整理仅在内存中完成，不产生整理会话文件，也不创建“Memory Consolidation”工作区；仅在需要回看整理对话原文时开启。',
   loopbackOnly: '此页面只能从本机回环 Web Host 访问。',
   conflict: '此页面加载后 GLOBAL.md 已发生变化，请刷新后再保存。',
 }

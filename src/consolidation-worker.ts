@@ -20,6 +20,7 @@ export interface ConsolidationWorkerConfig {
   readonly maxTokens: number
   readonly timeoutMs: number
   readonly maxInputBytes: number
+  readonly persistWorkerSessions: boolean
 }
 
 export const DEFAULT_CONSOLIDATION_WORKER_CONFIG: ConsolidationWorkerConfig = {
@@ -28,6 +29,7 @@ export const DEFAULT_CONSOLIDATION_WORKER_CONFIG: ConsolidationWorkerConfig = {
   maxTokens: 8_192,
   timeoutMs: 180_000,
   maxInputBytes: 262_144,
+  persistWorkerSessions: false,
 }
 
 /** Minimal Agent-scoped Host capabilities used during unpublished setup. */
@@ -158,6 +160,7 @@ export class SessionConsolidationWorker {
     private readonly debug?: ConsolidationDebugStore,
     private readonly workspacePlacement?: ConsolidationWorkspacePlacement,
     private readonly resolveOutputTokens?: ConsolidationOutputTokenResolver,
+    private readonly cleanupEphemeralSession?: (workerSessionId: string) => void | Promise<void>,
   ) {
     this.currentConfig = resolveConsolidationWorkerConfig(config)
   }
@@ -168,6 +171,10 @@ export class SessionConsolidationWorker {
 
   updateModel(selection: Pick<ConsolidationWorkerConfig, 'provider' | 'model'>): void {
     this.currentConfig = resolveConsolidationWorkerConfig({ ...this.currentConfig, ...selection })
+  }
+
+  updatePersistWorkerSessions(persistWorkerSessions: boolean): void {
+    this.currentConfig = resolveConsolidationWorkerConfig({ ...this.currentConfig, persistWorkerSessions })
   }
 
   async run(
@@ -336,28 +343,32 @@ export class SessionConsolidationWorker {
     } finally {
       operationSignal.removeEventListener('abort', abort)
       let cleanupFailure: ConsolidationWorkerRuntimeError | undefined
-      try {
-        const persisted = await this.sessions.flush(handle.agent.session)
-        if (!persisted) {
-          throw new Error('no Session persistence listener accepted the worker Session')
-        }
-        this.debug?.record(debugIdentity, 'worker-session-flushed')
-      } catch (cause: unknown) {
-        this.debug?.failure(debugIdentity, 'worker-session-flush-failed', cause)
-        cleanupFailure = new ConsolidationWorkerRuntimeError('flush', 'failed to flush the consolidation worker Session', { cause })
-      }
-      if (cleanupFailure === undefined) {
+      if (config.persistWorkerSessions) {
         try {
-          await workerWorkspace.attachSession(handle.agent.session.id)
-          this.debug?.record(debugIdentity, 'worker-workspace-attached')
+          const persisted = await this.sessions.flush(handle.agent.session)
+          if (!persisted) {
+            throw new Error('no Session persistence listener accepted the worker Session')
+          }
+          this.debug?.record(debugIdentity, 'worker-session-flushed')
         } catch (cause: unknown) {
-          this.debug?.failure(debugIdentity, 'worker-workspace-attach-failed', cause)
-          cleanupFailure = new ConsolidationWorkerRuntimeError(
-            'workspace-attach',
-            'failed to attach the consolidation worker Session to its Workspace',
-            { cause },
-          )
+          this.debug?.failure(debugIdentity, 'worker-session-flush-failed', cause)
+          cleanupFailure = new ConsolidationWorkerRuntimeError('flush', 'failed to flush the consolidation worker Session', { cause })
         }
+        if (cleanupFailure === undefined) {
+          try {
+            await workerWorkspace.attachSession(handle.agent.session.id)
+            this.debug?.record(debugIdentity, 'worker-workspace-attached')
+          } catch (cause: unknown) {
+            this.debug?.failure(debugIdentity, 'worker-workspace-attach-failed', cause)
+            cleanupFailure = new ConsolidationWorkerRuntimeError(
+              'workspace-attach',
+              'failed to attach the consolidation worker Session to its Workspace',
+              { cause },
+            )
+          }
+        }
+      } else {
+        this.debug?.record(debugIdentity, 'worker-session-ephemeral')
       }
       try {
         await handle.dispose()
@@ -365,6 +376,14 @@ export class SessionConsolidationWorker {
       } catch (cause: unknown) {
         this.debug?.failure(debugIdentity, 'worker-dispose-failed', cause)
         cleanupFailure ??= new ConsolidationWorkerRuntimeError('dispose', 'failed to dispose the consolidation worker Agent', { cause })
+      }
+      if (!config.persistWorkerSessions && this.cleanupEphemeralSession !== undefined) {
+        try {
+          await this.cleanupEphemeralSession(workerSessionId)
+          this.debug?.record(debugIdentity, 'worker-ephemeral-cleaned')
+        } catch (cause: unknown) {
+          this.debug?.failure(debugIdentity, 'worker-ephemeral-cleanup-failed', cause)
+        }
       }
       if (primaryFailure === undefined && cleanupFailure !== undefined) throw cleanupFailure
     }
@@ -396,6 +415,9 @@ export function resolveConsolidationWorkerConfig(
   }
   if (!Number.isSafeInteger(resolved.maxInputBytes) || resolved.maxInputBytes < 1) {
     throw new TypeError('consolidation maxInputBytes must be a positive safe integer')
+  }
+  if (typeof resolved.persistWorkerSessions !== 'boolean') {
+    throw new TypeError('consolidation persistWorkerSessions must be a boolean')
   }
   return resolved
 }

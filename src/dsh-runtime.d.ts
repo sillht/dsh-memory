@@ -26,6 +26,7 @@ declare module '@deepseek-ai/schemastery' {
     object(shape: Record<string, Schema>): Schema
     string(): Schema
     number(): Schema
+    boolean(): Schema
   }
 
   export default z

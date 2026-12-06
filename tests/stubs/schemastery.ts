@@ -22,4 +22,5 @@ export default {
   object: (shape: Record<string, Schema>) => schema('object', shape),
   string: () => schema('string'),
   number: () => schema('number'),
+  boolean: () => schema('boolean'),
 }

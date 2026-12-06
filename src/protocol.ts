@@ -135,6 +135,7 @@ export interface ConsolidationModelCatalogResponse {
   available: boolean
   selection: ConsolidationModelSelection
   debugEnabled: boolean
+  persistWorkerSessions?: boolean
   revision: MemoryRevision
   providers: ConsolidationModelProviderView[]
   failures: Array<{ provider: string; message: string }>
@@ -143,6 +144,7 @@ export interface ConsolidationModelCatalogResponse {
 export interface ConsolidationModelSelectPayload extends ConsolidationModelSelection {
   expectedRevision: MemoryRevision
   debugEnabled: boolean
+  persistWorkerSessions?: boolean
 }
 
 export type ConsolidationModelSelectResponse =
@@ -223,12 +225,19 @@ export function parseSessionConsolidatePayload(value: unknown): SessionConsolida
 
 export function parseConsolidationModelSelectPayload(value: unknown): ConsolidationModelSelectPayload {
   const record = requireRecord(value, 'payload')
-  requireExactKeys(record, ['expectedRevision', 'provider', 'model', 'debugEnabled'], 'payload')
+  const expectedKeys = 'persistWorkerSessions' in record
+    ? ['expectedRevision', 'provider', 'model', 'debugEnabled', 'persistWorkerSessions']
+    : ['expectedRevision', 'provider', 'model', 'debugEnabled']
+  requireExactKeys(record, expectedKeys, 'payload')
+  const persistWorkerSessions = 'persistWorkerSessions' in record
+    ? requireBoolean(record.persistWorkerSessions, 'payload.persistWorkerSessions')
+    : undefined
   return {
     expectedRevision: requireRevision(record.expectedRevision, 'payload.expectedRevision'),
     provider: requireNonEmptySingleLine(record.provider, 'payload.provider'),
     model: requireNonEmptySingleLine(record.model, 'payload.model'),
     debugEnabled: requireBoolean(record.debugEnabled, 'payload.debugEnabled'),
+    ...(persistWorkerSessions === undefined ? {} : { persistWorkerSessions }),
   }
 }
 
@@ -407,10 +416,16 @@ export function parseSessionUnskipResponse(value: unknown): SessionUnskipRespons
 
 export function parseConsolidationModelCatalogResponse(value: unknown): ConsolidationModelCatalogResponse {
   const record = requireRecord(value, 'model catalog response')
-  requireExactKeys(record, ['available', 'selection', 'debugEnabled', 'revision', 'providers', 'failures'], 'model catalog response')
+  const expectedKeys = 'persistWorkerSessions' in record
+    ? ['available', 'selection', 'debugEnabled', 'persistWorkerSessions', 'revision', 'providers', 'failures']
+    : ['available', 'selection', 'debugEnabled', 'revision', 'providers', 'failures']
+  requireExactKeys(record, expectedKeys, 'model catalog response')
   if (typeof record.available !== 'boolean') throw new TypeError('model catalog response.available must be a boolean')
   const selection = parseModelSelection(record.selection, 'model catalog response.selection')
   const debugEnabled = requireBoolean(record.debugEnabled, 'model catalog response.debugEnabled')
+  const persistWorkerSessions = 'persistWorkerSessions' in record
+    ? requireBoolean(record.persistWorkerSessions, 'model catalog response.persistWorkerSessions')
+    : undefined
   const revision = requireRevision(record.revision, 'model catalog response.revision')
   if (!Array.isArray(record.providers)) throw new TypeError('model catalog response.providers must be an array')
   if (!Array.isArray(record.failures)) throw new TypeError('model catalog response.failures must be an array')
@@ -427,7 +442,15 @@ export function parseConsolidationModelCatalogResponse(value: unknown): Consolid
   if (!record.available && (providers.length !== 0 || failures.length !== 0)) {
     throw new TypeError('unavailable model catalog must not contain providers or failures')
   }
-  return { available: record.available, selection, debugEnabled, revision, providers, failures }
+  return {
+    available: record.available,
+    selection,
+    debugEnabled,
+    ...(persistWorkerSessions === undefined ? {} : { persistWorkerSessions }),
+    revision,
+    providers,
+    failures,
+  }
 }
 
 export function parseConsolidationModelSelectResponse(value: unknown): ConsolidationModelSelectResponse {
