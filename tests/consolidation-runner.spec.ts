@@ -269,4 +269,54 @@ describe('SessionConsolidationRunner', () => {
     })
     expect(worker.calls).toBe(0)
   })
+
+  it('auto-retries once when the model returns malformed tool JSON and succeeds on retry', async () => {
+    const { runner, worker, consolidator } = await setup()
+    worker.setBehavior(async (input, attempt) => {
+      if (attempt === 1) {
+        const cause = Object.assign(
+          new Error('Tool call "memory_review_propose": Expected double-quoted property name in JSON at position 867'),
+          { code: 'MALFORMED_RESPONSE' },
+        )
+        throw new ConsolidationProviderError('consolidation Agent failed during its model turn', { cause })
+      }
+      return {
+        workerSessionId: workerSessionIdOf(input.reviewId, attempt),
+        plan: consolidator.planProposal(input, validProposal()),
+      }
+    })
+
+    const result = await runner.run('source-session')
+    expect(result.outcome).toBe('committed')
+    expect(worker.calls).toBe(2)
+    expect(result.receipt.attempts).toMatchObject([
+      { attempt: 1, status: 'provider-failed' },
+      { attempt: 2, status: 'committed' },
+    ])
+  })
+
+  it('stops after one auto-retry if malformed JSON persists and does not retry generic provider errors', async () => {
+    const persistent = await setup()
+    persistent.worker.setBehavior(async () => {
+      const cause = Object.assign(new Error('Expected \',\' or \'}\' after property value in JSON at position 524'), {
+        code: 'MALFORMED_RESPONSE',
+      })
+      throw new ConsolidationProviderError('malformed', { cause })
+    })
+    const failed = await persistent.runner.run('source-session')
+    expect(failed.outcome).toBe('provider-failed')
+    expect(persistent.worker.calls).toBe(2)
+    expect(failed.receipt.attempts).toMatchObject([
+      { attempt: 1, status: 'provider-failed' },
+      { attempt: 2, status: 'provider-failed' },
+    ])
+
+    const generic = await setup()
+    generic.worker.setBehavior(async () => {
+      throw new ConsolidationProviderError('upstream 503 service unavailable')
+    })
+    const genericFailed = await generic.runner.run('source-session')
+    expect(genericFailed.outcome).toBe('provider-failed')
+    expect(generic.worker.calls).toBe(1)
+  })
 })

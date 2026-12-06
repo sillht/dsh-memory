@@ -142,4 +142,17 @@ describe('WorkerSessionPlanReplay', () => {
     message.content[0]!.text = message.content[0]!.text.replace(input.reviewId, `review-${'b'.repeat(64)}`)
     await expect(load(mismatched)).rejects.toThrow(/does not match/)
   })
+
+  it('accepts DSH format v4 producer-owned plugin:dsh-memory evidence source', async () => {
+    const { input, consolidator, events } = await fixture()
+    const v4Events = structuredClone(events) as Array<{ type: string; data: Record<string, unknown> }>
+    v4Events[0]!.data.source = { kind: 'plugin:dsh-memory' }
+    const replay = new WorkerSessionPlanReplay({
+      async listSnapshots() { return [] },
+      async inspect() { return { meta: { id: 'worker', createdAt: 1 }, events: v4Events } },
+    }, consolidator)
+    await expect(replay.loadPlan('worker', input)).resolves.toMatchObject({
+      proposal: { outcome: 'changes', changes: [{ action: 'put', record: { name: 'replayed-rule' } }] },
+    })
+  })
 })
