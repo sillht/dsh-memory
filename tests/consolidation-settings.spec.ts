@@ -27,6 +27,7 @@ describe('ConsolidationSettingsStore', () => {
     const initial = store.read()
     expect(initial.selection).toEqual({ provider: 'default', model: 'cheap' })
     expect(initial.debugEnabled).toBe(false)
+    expect(initial.persistWorkerSessions).toBe(false)
     const committed = store.commit({
       expectedRevision: initial.revision,
       selection: { provider: 'openai', model: 'gpt-small' },
@@ -35,7 +36,8 @@ describe('ConsolidationSettingsStore', () => {
     expect(committed.status).toBe('committed')
     expect(store.read().selection).toEqual({ provider: 'openai', model: 'gpt-small' })
     expect(store.read().debugEnabled).toBe(true)
-    expect(readFileSync(store.path, 'utf8')).toBe('format: 2\nprovider: openai\nmodel: gpt-small\ndebug: true\n')
+    expect(store.read().persistWorkerSessions).toBe(false)
+    expect(readFileSync(store.path, 'utf8')).toBe('format: 3\nprovider: openai\nmodel: gpt-small\ndebug: true\npersistWorkerSessions: false\n')
     expect(store.commit({
       expectedRevision: initial.revision,
       selection: { provider: 'other', model: 'other' },
@@ -49,12 +51,19 @@ describe('ConsolidationSettingsStore', () => {
     expect(() => store.read()).toThrow(/unknown fields/)
   })
 
-  it('reads format 1 settings with debug logging disabled', () => {
+  it('reads format 1 and format 2 settings with persistWorkerSessions disabled', () => {
     const { root, store } = setup()
     writeFileSync(join(root, 'settings.yml'), 'format: 1\nprovider: existing\nmodel: cheap\n')
     expect(store.read()).toMatchObject({
       selection: { provider: 'existing', model: 'cheap' },
       debugEnabled: false,
+      persistWorkerSessions: false,
+    })
+    writeFileSync(join(root, 'settings.yml'), 'format: 2\nprovider: existing\nmodel: cheap\ndebug: true\n')
+    expect(store.read()).toMatchObject({
+      selection: { provider: 'existing', model: 'cheap' },
+      debugEnabled: true,
+      persistWorkerSessions: false,
     })
   })
 

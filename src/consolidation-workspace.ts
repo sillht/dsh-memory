@@ -48,11 +48,15 @@ export class DedicatedConsolidationWorkspace implements ConsolidationWorkspacePl
   constructor(
     readonly directory: string,
     private readonly getRegistry: () => MemoryWorkspaceCreator | undefined = () => undefined,
+    private readonly shouldRegisterWorkspace: () => boolean = () => true,
   ) {}
 
   async prepare(): Promise<PreparedConsolidationWorkspace> {
     mkdirSync(this.directory, { recursive: true, mode: 0o700 })
     const directory = realpathSync(this.directory)
+    if (!this.shouldRegisterWorkspace()) {
+      return { cwd: directory, attachSession: async () => undefined }
+    }
     const registry = this.getRegistry()
     if (registry === undefined) {
       return { cwd: directory, attachSession: async () => undefined }

@@ -43,6 +43,7 @@ export interface MemoryApi {
     provider: string
     model: string
     debugEnabled: boolean
+    persistWorkerSessions?: boolean
   }, signal?: AbortSignal): Promise<ConsolidationModelSelectResponse>
 }
 
@@ -250,6 +251,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   const [modelProvider, setModelProvider] = useState('')
   const [modelName, setModelName] = useState('')
   const [debugEnabled, setDebugEnabled] = useState(false)
+  const [persistWorkerSessions, setPersistWorkerSessions] = useState(false)
   const [error, setError] = useState<ErrorState>()
   const workspaceChanges = workspace === undefined ? [] : buildWorkspaceChanges(workspace.records, workspaceDrafts)
   const workspaceDirty = workspaceChanges.length > 0
@@ -262,6 +264,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
     modelProvider !== modelCatalog.selection.provider
     || modelName !== modelCatalog.selection.model
     || debugEnabled !== modelCatalog.debugEnabled
+    || persistWorkerSessions !== (modelCatalog.persistWorkerSessions ?? false)
   )
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
@@ -425,6 +428,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
       setModelProvider(catalog.selection.provider)
       setModelName(catalog.selection.model)
       setDebugEnabled(catalog.debugEnabled)
+      setPersistWorkerSessions(catalog.persistWorkerSessions ?? false)
     } catch (cause: unknown) {
       if (!signal?.aborted) setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
     } finally {
@@ -442,6 +446,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
         provider: modelProvider,
         model: modelName,
         debugEnabled,
+        persistWorkerSessions,
       })
       if (result.status === 'conflict') {
         setError({ kind: 'settings-conflict' })
@@ -990,6 +995,18 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                     : `${status.root}${status.root.includes('\\') ? '\\' : '/'}debug`,
                 })}</p>
               : null}
+            <label style={memorySectionStyles.toggleRow}>
+              <input
+                type="checkbox"
+                checked={persistWorkerSessions}
+                disabled={modelBusy || modelCatalog === undefined}
+                onChange={event => { setPersistWorkerSessions(event.target.checked) }}
+              />
+              <span>
+                <strong>{t('persistWorkerSessionsEnabled')}</strong>
+                <small style={memorySectionStyles.settingHelp}>{t('persistWorkerSessionsHelp')}</small>
+              </span>
+            </label>
           </section>
           <div style={memorySectionStyles.actions}>
             <MemoryButton

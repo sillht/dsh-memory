@@ -61,10 +61,13 @@ export class SessionConsolidationRunner {
 
   async run(sessionId: string, signal?: AbortSignal): Promise<ConsolidationRunResult> {
     const pending = this.receipts.listCommittingBySourceSession(sessionId)[0]
-    if (pending !== undefined) return this.recoverPending(pending, signal)
+    if (pending !== undefined) {
+      const recovered = await this.recoverPending(pending, signal)
+      if (recovered !== undefined) return recovered
+    }
     const input = await this.consolidator.prepare(sessionId, signal)
     return this.receipts.withReviewLock(input.reviewId, async () => {
-      const existing = this.receipts.read(input.reviewId)
+      let existing = this.receipts.read(input.reviewId)
       if (existing?.state === 'committed'
         || existing?.state === 'no-change'
         || existing?.state === 'in-chat-committed'
@@ -73,19 +76,42 @@ export class SessionConsolidationRunner {
         return { outcome: existing.state, recovered: true, receipt: existing }
       }
       if (existing?.state === 'committing') {
+        if (input.workspace.revision === existing.plannedAfterRevision) {
+          const completed: ConsolidationReceipt = {
+            ...existing,
+            state: 'committed',
+            completedAt: this.receipts.timestamp(),
+          }
+          this.receipts.write(completed)
+          this.inChatStore?.clear(sessionId)
+          return { outcome: 'committed', recovered: true, receipt: completed }
+        }
         const attempt = existing.attempts.at(-1)
-        if (attempt === undefined || attempt.workerSessionId === null) {
+        if (attempt !== undefined && attempt.workerSessionId !== null) {
+          try {
+            const plan = await this.replay.loadPlan(attempt.workerSessionId, input, signal)
+            return await this.commits.commitWithinReviewLock({
+              input,
+              plan,
+              attempt: attempt.attempt,
+              workerSessionId: attempt.workerSessionId,
+              workerConfig: { provider: attempt.provider, model: attempt.model },
+              ...(signal === undefined ? {} : { signal }),
+            })
+          } catch (cause: unknown) {
+            if (this.worker.config.persistWorkerSessions) throw cause
+            this.debug?.failure({ reviewId: existing.reviewId, attempt: attempt.attempt }, 'runner-ephemeral-recovery-fallback', cause)
+          }
+        } else if (this.worker.config.persistWorkerSessions) {
           throw new SessionConsolidationRunError('pending-recovery', 'committing receipt has no worker attempt')
         }
-        const plan = await this.replay.loadPlan(attempt.workerSessionId, input, signal)
-        return this.commits.commitWithinReviewLock({
-          input,
-          plan,
-          attempt: attempt.attempt,
-          workerSessionId: attempt.workerSessionId,
-          workerConfig: { provider: attempt.provider, model: attempt.model },
-          ...(signal === undefined ? {} : { signal }),
-        })
+        const aborted: ConsolidationReceipt = {
+          ...existing,
+          state: 'internal-error',
+          completedAt: this.receipts.timestamp(),
+        }
+        this.receipts.write(aborted)
+        existing = aborted
       }
 
       if (input.source.evidence.length === 0) {
@@ -218,7 +244,7 @@ export class SessionConsolidationRunner {
   private recoverPending(
     pending: ConsolidationReceipt,
     signal?: AbortSignal,
-  ): Promise<ConsolidationRunResult> {
+  ): Promise<ConsolidationRunResult | undefined> {
     return this.receipts.withReviewLock(pending.reviewId, async () => {
       signal?.throwIfAborted()
       const receipt = this.receipts.read(pending.reviewId)
@@ -229,14 +255,34 @@ export class SessionConsolidationRunner {
       if (receipt.state !== 'committing') {
         throw new SessionConsolidationRunError('pending-recovery', 'pending receipt changed to a non-recoverable state')
       }
-      const attempt = receipt.attempts.at(-1)
-      if (attempt?.workerSessionId === undefined || attempt.workerSessionId === null) {
-        throw new SessionConsolidationRunError('pending-recovery', 'committing receipt has no worker Session')
-      }
       const target = this.memory.workspaceTargetForKey(receipt.workspaceKey)
       const workspace = await this.memory.readWorkspace(target)
-      const plan = await this.replay.loadRecoveryPlan(attempt.workerSessionId, receipt, workspace, signal)
-      return this.commits.recoverReceiptWithinReviewLock(receipt, target, plan)
+      if (workspace.revision === receipt.plannedAfterRevision) {
+        const completed: ConsolidationReceipt = {
+          ...receipt,
+          state: 'committed',
+          completedAt: this.receipts.timestamp(),
+        }
+        this.receipts.write(completed)
+        return { outcome: 'committed', recovered: true, receipt: completed }
+      }
+      const attempt = receipt.attempts.at(-1)
+      if (attempt?.workerSessionId === undefined || attempt.workerSessionId === null) {
+        if (this.worker.config.persistWorkerSessions) {
+          throw new SessionConsolidationRunError('pending-recovery', 'committing receipt has no worker Session')
+        }
+        this.receipts.write({ ...receipt, state: 'internal-error', completedAt: this.receipts.timestamp() })
+        return undefined
+      }
+      try {
+        const plan = await this.replay.loadRecoveryPlan(attempt.workerSessionId, receipt, workspace, signal)
+        return await this.commits.recoverReceiptWithinReviewLock(receipt, target, plan)
+      } catch (cause: unknown) {
+        if (this.worker.config.persistWorkerSessions) throw cause
+        this.debug?.failure({ reviewId: receipt.reviewId, attempt: attempt.attempt }, 'runner-ephemeral-recovery-fallback', cause)
+        this.receipts.write({ ...receipt, state: 'internal-error', completedAt: this.receipts.timestamp() })
+        return undefined
+      }
     })
   }
 }

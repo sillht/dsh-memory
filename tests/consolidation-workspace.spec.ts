@@ -69,4 +69,25 @@ describe('DedicatedConsolidationWorkspace', () => {
     expect(isConsolidationWorkspaceCwd('relative/consolidator', directory)).toBe(false)
     expect(isConsolidationWorkspaceCwd(undefined, directory)).toBe(false)
   })
+
+  it('skips Workspace registry creation when stealth mode disables registration', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-memory-consolidation-workspace-'))
+    roots.push(root)
+    const directory = join(root, 'consolidator')
+    let createCalls = 0
+    const placement = new DedicatedConsolidationWorkspace(
+      directory,
+      () => ({
+        async create() {
+          createCalls += 1
+          throw new Error('must not create workspace in stealth mode')
+        },
+      }),
+      () => false,
+    )
+    const prepared = await placement.prepare()
+    await expect(prepared.attachSession(SessionId('session-worker'))).resolves.toBeUndefined()
+    expect(prepared.cwd).toBe(realpathSync(directory))
+    expect(createCalls).toBe(0)
+  })
 })

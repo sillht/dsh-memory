@@ -11,7 +11,7 @@ import type {
   MemoryRevision,
 } from './protocol.ts'
 
-const SETTINGS_FORMAT = 2
+const SETTINGS_FORMAT = 3
 
 export interface MemoryLlmCatalog {
   listProviders(): Array<{ id: string; name: string }>
@@ -32,6 +32,7 @@ export interface MemoryLlmCatalog {
 export interface ConsolidationSettingsView {
   readonly selection: ConsolidationModelSelection
   readonly debugEnabled: boolean
+  readonly persistWorkerSessions: boolean
   readonly revision: MemoryRevision
 }
 
@@ -41,7 +42,9 @@ export class ConsolidationSettingsStore {
 
   constructor(
     root: string,
-    private readonly defaults: Pick<ConsolidationWorkerConfig, 'provider' | 'model'>,
+    private readonly defaults: Pick<ConsolidationWorkerConfig, 'provider' | 'model'> & {
+      readonly persistWorkerSessions?: boolean
+    },
   ) {
     this.path = join(root, 'settings.yml')
   }
@@ -49,7 +52,11 @@ export class ConsolidationSettingsStore {
   read(): ConsolidationSettingsView {
     const settings = existsSync(this.path)
       ? parseSettings(readFileSync(this.path, 'utf8'))
-      : { selection: validateSelection(this.defaults), debugEnabled: false }
+      : {
+        selection: validateSelection(this.defaults),
+        debugEnabled: false,
+        persistWorkerSessions: this.defaults.persistWorkerSessions ?? false,
+      }
     return { ...settings, revision: settingsRevision(settings) }
   }
 
@@ -57,6 +64,7 @@ export class ConsolidationSettingsStore {
     expectedRevision: MemoryRevision
     selection: ConsolidationModelSelection
     debugEnabled: boolean
+    persistWorkerSessions?: boolean
   }): { status: 'committed'; revision: MemoryRevision } | { status: 'conflict'; currentRevision: MemoryRevision } {
     const current = this.read()
     if (current.revision !== input.expectedRevision) {
@@ -65,6 +73,7 @@ export class ConsolidationSettingsStore {
     const settings = {
       selection: validateSelection(input.selection),
       debugEnabled: validateDebugEnabled(input.debugEnabled),
+      persistWorkerSessions: validatePersistWorkerSessions(input.persistWorkerSessions ?? current.persistWorkerSessions),
     }
     mkdirSync(dirname(this.path), { recursive: true })
     const temporary = `${this.path}.tmp-${process.pid}-${randomUUID()}`
@@ -101,6 +110,7 @@ export async function readConsolidationModelCatalog(
     available: true,
     selection: current.selection,
     debugEnabled: current.debugEnabled,
+    persistWorkerSessions: current.persistWorkerSessions,
     revision: current.revision,
     providers: results.flatMap(result => result.provider === undefined ? [] : [result.provider]),
     failures: results.flatMap(result => result.failure === undefined ? [] : [result.failure]),
@@ -147,14 +157,26 @@ function parseSettings(source: string): Omit<ConsolidationSettingsView, 'revisio
   const record = value as Record<string, unknown>
   const keys = Object.keys(record).sort().join(',')
   if (record.format === 1 && keys === 'format,model,provider') {
-    return { selection: validateSelection({ provider: record.provider, model: record.model }), debugEnabled: false }
+    return {
+      selection: validateSelection({ provider: record.provider, model: record.model }),
+      debugEnabled: false,
+      persistWorkerSessions: false,
+    }
   }
-  if (record.format !== SETTINGS_FORMAT || keys !== 'debug,format,model,provider') {
+  if (record.format === 2 && keys === 'debug,format,model,provider') {
+    return {
+      selection: validateSelection({ provider: record.provider, model: record.model }),
+      debugEnabled: validateDebugEnabled(record.debug),
+      persistWorkerSessions: false,
+    }
+  }
+  if (record.format !== SETTINGS_FORMAT || keys !== 'debug,format,model,persistWorkerSessions,provider') {
     throw new TypeError('Memory consolidation settings have missing or unknown fields')
   }
   return {
     selection: validateSelection({ provider: record.provider, model: record.model }),
     debugEnabled: validateDebugEnabled(record.debug),
+    persistWorkerSessions: validatePersistWorkerSessions(record.persistWorkerSessions),
   }
 }
 
@@ -173,12 +195,18 @@ function validateDebugEnabled(value: unknown): boolean {
   return value
 }
 
+function validatePersistWorkerSessions(value: unknown): boolean {
+  if (typeof value !== 'boolean') throw new TypeError('consolidation persistWorkerSessions must be a boolean')
+  return value
+}
+
 function serializeSettings(settings: Omit<ConsolidationSettingsView, 'revision'>): string {
   return stringify({
     format: SETTINGS_FORMAT,
     provider: settings.selection.provider,
     model: settings.selection.model,
     debug: settings.debugEnabled,
+    persistWorkerSessions: settings.persistWorkerSessions,
   }, { lineWidth: 0 })
 }
 

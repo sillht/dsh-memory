@@ -1,7 +1,7 @@
 /** dsh-memory Host Cordis entry: store, prompt, mutation tool, and loopback RPC. */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
@@ -26,6 +26,7 @@ import { ConsolidationCommitCoordinator, ConsolidationReceiptStore, InChatConsol
 import { WorkerSessionPlanReplay } from './consolidation-replay.ts'
 import { SessionConsolidationRunError, SessionConsolidationRunner } from './consolidation-runner.ts'
 import { ConsolidationDebugStore } from './consolidation-debug.ts'
+import { cleanupEphemeralWorkerArtifacts } from './consolidation-cleanup.ts'
 import {
   ConsolidationSettingsStore,
   readConsolidationModelCatalog,
@@ -79,6 +80,7 @@ export const Config = z.object({
     maxTokens: z.number().step(1).min(1).default(DEFAULT_CONSOLIDATION_WORKER_CONFIG.maxTokens),
     timeoutMs: z.number().step(1).min(1).default(DEFAULT_CONSOLIDATION_WORKER_CONFIG.timeoutMs),
     maxInputBytes: z.number().step(1).min(1).default(DEFAULT_CONSOLIDATION_WORKER_CONFIG.maxInputBytes),
+    persistWorkerSessions: z.boolean().default(DEFAULT_CONSOLIDATION_WORKER_CONFIG.persistWorkerSessions),
   }).default({}),
 })
 
@@ -127,6 +129,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const workerWorkspace = new DedicatedConsolidationWorkspace(
     join(store.root, CONSOLIDATION_WORKSPACE_DIRECTORY),
     () => workspaceRegistry,
+    () => consolidationSettings.read().persistWorkerSessions,
   )
   const excludesConsolidationWorkspace = (cwd: string | undefined): boolean =>
     isConsolidationWorkspaceCwd(cwd, workerWorkspace.directory)
@@ -218,12 +221,16 @@ export function apply(ctx: Context, config: Config = {}): void {
         excludesConsolidationWorkspace,
         isArchivedSession,
       )
-      const selection = consolidationSettings.read().selection
+      const savedSettings = consolidationSettings.read()
       const worker = new SessionConsolidationWorker(
         consolidator,
         sessionCtx.agents,
         sessionCtx.sessions,
-        { ...workerConfig, ...selection },
+        {
+          ...workerConfig,
+          ...savedSettings.selection,
+          persistWorkerSessions: savedSettings.persistWorkerSessions,
+        },
         debug,
         workerWorkspace,
         (selection, ceiling, signal) => resolveConsolidationOutputTokens(
@@ -232,6 +239,9 @@ export function apply(ctx: Context, config: Config = {}): void {
           ceiling,
           signal,
         ),
+        (workerSessionId) => {
+          cleanupEphemeralWorkerArtifacts(dirname(store.root), workerSessionId)
+        },
       )
       const commits = new ConsolidationCommitCoordinator(store, consolidator, receipts)
       const replay = new WorkerSessionPlanReplay(persistence, consolidator)
@@ -497,6 +507,7 @@ async function handleMemoryRpc(
             available: false,
             selection: current.selection,
             debugEnabled: current.debugEnabled,
+            persistWorkerSessions: current.persistWorkerSessions,
             revision: current.revision,
             providers: [],
             failures: [],
@@ -519,12 +530,17 @@ async function handleMemoryRpc(
             return badRequest(`model route is not active: ${input.provider}/${input.model}`)
           }
         }
+        const persistWorkerSessions = input.persistWorkerSessions ?? current.persistWorkerSessions
         const result = consolidationSettings.commit({
           expectedRevision: input.expectedRevision,
           selection,
           debugEnabled: input.debugEnabled,
+          persistWorkerSessions,
         })
-        if (result.status === 'committed') getSessionWorker()?.updateModel(selection)
+        if (result.status === 'committed') {
+          getSessionWorker()?.updateModel(selection)
+          getSessionWorker()?.updatePersistWorkerSessions(persistWorkerSessions)
+        }
         return { ok: true, value: parseConsolidationModelSelectResponse(result) }
       }
       default:
