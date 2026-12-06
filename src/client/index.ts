@@ -1,5 +1,6 @@
 /** dsh-memory Browser Cordis entry. */
 
+import { ConsolidationQueue } from './consolidation-queue.ts'
 import { MemorySection, type MemoryApi } from './MemorySection.tsx'
 import {
   parseGlobalMemoryView,
@@ -34,7 +35,7 @@ interface BrowserSlots {
     order: number
     label: () => string
     locale: string
-    inject: () => { api: MemoryApi; loopback: boolean }
+    inject: () => { api: MemoryApi; loopback: boolean; queue: ConsolidationQueue }
   }, component: unknown): () => void
 }
 
@@ -64,13 +65,14 @@ export function apply(ctx: BrowserContext): void {
   )
   const t = ctx.locale.bind(LOCALE_NAMESPACE)
   const api = createMemoryApi(ctx.connection)
+  const queue = new ConsolidationQueue(api)
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'memory',
     order: 30,
     label: () => t('nav'),
     locale: LOCALE_NAMESPACE,
-    inject: () => ({ api, loopback: ctx.connection.isLoopback }),
+    inject: () => ({ api, loopback: ctx.connection.isLoopback, queue }),
   }, MemorySection))
 }
 

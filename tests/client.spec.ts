@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { apply, inject, type BrowserContext } from '../src/client/index.ts'
+import { ConsolidationQueue } from '../src/client/consolidation-queue.ts'
 import {
   buildWorkspaceChanges,
   formatSessionCreatedAt,
@@ -13,7 +14,7 @@ import {
   type WorkspaceDraftRecord,
 } from '../src/client/MemorySection.tsx'
 import { en, zh } from '../src/client/locales.ts'
-import type { SessionSummary, WorkspaceId } from '../src/protocol.ts'
+import type { SessionConsolidateResponse, SessionSummary, WorkspaceId } from '../src/protocol.ts'
 
 describe('Browser locale integration', () => {
   it('registers balanced dictionaries and follows the active DSH locale', () => {
@@ -396,5 +397,117 @@ describe('Workspace draft batching', () => {
     expect(workspaceDraftIssue(untouched)).toBeUndefined()
     expect(workspaceDraftIssue([...untouched, { ...untouched[0]!, draftId: 'duplicate' }])).toBe('duplicate-name')
     expect(workspaceDraftIssue([{ ...untouched[0]!, name: '../escape' }])).toBe('name')
+  })
+})
+
+describe('ConsolidationQueue', () => {
+  const okResult = (sessionId: string): SessionConsolidateResponse => ({
+    status: 'committed',
+    recovered: false,
+    reviewId: `review-${'a'.repeat(64)}`,
+    attempt: 1,
+    changeCount: sessionId.length,
+    debugLoggingEnabled: false,
+  })
+
+  it('runs queued sessions strictly serially, deduplicates, and supports dequeue/clear', async () => {
+    const started: string[] = []
+    const resolvers = new Map<string, () => void>()
+    const queue = new ConsolidationQueue({
+      consolidateSession: async (sessionId) => {
+        started.push(sessionId)
+        await new Promise<void>((resolve) => { resolvers.set(sessionId, resolve) })
+        return okResult(sessionId)
+      },
+    })
+
+    expect(queue.enqueue('s1')).toBe(true)
+    expect(queue.enqueue('s2')).toBe(true)
+    expect(queue.enqueue('s3')).toBe(true)
+    expect(queue.enqueue('s1')).toBe(false)
+    expect(queue.enqueue('s2')).toBe(false)
+
+    expect(started).toEqual(['s1'])
+    expect(queue.getSnapshot().activeSessionId).toBe('s1')
+    expect(queue.getSnapshot().queuedSessionIds).toEqual(['s2', 's3'])
+
+    expect(queue.dequeue('s2')).toBe(true)
+    expect(queue.dequeue('s1')).toBe(false)
+    expect(queue.getSnapshot().queuedSessionIds).toEqual(['s3'])
+
+    resolvers.get('s1')!()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(started).toEqual(['s1', 's3'])
+    expect(queue.getSnapshot().activeSessionId).toBe('s3')
+    expect(queue.getSnapshot().results.s1?.status).toBe('committed')
+
+    expect(queue.enqueue('s4')).toBe(true)
+    queue.clearQueued()
+    expect(queue.getSnapshot().queuedSessionIds).toEqual([])
+
+    resolvers.get('s3')!()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(started).toEqual(['s1', 's3'])
+    expect(queue.getSnapshot().activeSessionId).toBeUndefined()
+    expect(queue.getSnapshot().completedCount).toBe(2)
+  })
+
+  it('continues draining after an error and keeps running when all UI subscribers unmount', async () => {
+    const started: string[] = []
+    let releaseFirst: (() => void) | undefined
+    const queue = new ConsolidationQueue({
+      consolidateSession: async (sessionId) => {
+        started.push(sessionId)
+        if (sessionId === 's-fail') {
+          await new Promise<void>((resolve) => { releaseFirst = resolve })
+          throw new Error('network hiccup')
+        }
+        return okResult(sessionId)
+      },
+    })
+
+    let notifications = 0
+    const unsubscribe = queue.subscribe(() => { notifications += 1 })
+    queue.enqueue('s-fail')
+    queue.enqueue('s-ok')
+    expect(notifications).toBeGreaterThan(0)
+
+    // Simulate closing the Settings panel before the queue finishes.
+    unsubscribe()
+    releaseFirst!()
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    expect(started).toEqual(['s-fail', 's-ok'])
+    expect(queue.getSnapshot().activeSessionId).toBeUndefined()
+    expect(queue.getSnapshot().errors['s-fail']).toBe('network hiccup')
+    expect(queue.getSnapshot().results['s-ok']?.status).toBe('committed')
+    expect(queue.getSnapshot().completedCount).toBe(2)
+  })
+
+  it('shares the same plugin-scoped queue instance across Settings panel mounts', () => {
+    let registration: Parameters<BrowserContext['slots']['register']>[0] | undefined
+    const ctx: BrowserContext = {
+      connection: {
+        isLoopback: true,
+        rpc: { call: async () => { throw new Error('unused') } },
+      },
+      locale: {
+        register: () => () => undefined,
+        bind: () => key => key,
+      },
+      slots: {
+        inject(_name, callback) { callback() },
+        register(options) {
+          registration = options
+          return () => undefined
+        },
+      },
+      effect(callback) { callback() },
+    }
+    apply(ctx)
+    const firstMount = registration!.inject()
+    const secondMount = registration!.inject()
+    expect(firstMount.queue).toBeInstanceOf(ConsolidationQueue)
+    expect(secondMount.queue).toBe(firstMount.queue)
   })
 })
