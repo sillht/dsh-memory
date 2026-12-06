@@ -1,6 +1,7 @@
 /** Settings section for Global Memory, Workspace Memory, Session Consolidation, and preferences. */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { ConsolidationQueue } from './consolidation-queue.ts'
 import type {
   GlobalMemoryView,
   GlobalReplaceResponse,
@@ -50,6 +51,7 @@ export interface MemorySectionInjected {
   readonly api: MemoryApi
   readonly loopback: boolean
   readonly t: MemoryTranslate
+  readonly queue?: ConsolidationQueue
 }
 
 type Tab = 'global' | 'workspaces' | 'sessions' | 'settings'
@@ -237,9 +239,12 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   const [sessionBusy, setSessionBusy] = useState(false)
   const [sessions, setSessions] = useState<SessionListResponse>()
   const [selectedSessionWorkspaceKey, setSelectedSessionWorkspaceKey] = useState<string>()
-  const [consolidatingSessionId, setConsolidatingSessionId] = useState<string>()
-  const [sessionActionKind, setSessionActionKind] = useState<'consolidate' | 'skip' | 'unskip'>()
-  const [consolidationResult, setConsolidationResult] = useState<{ sessionId: string; result: SessionConsolidateResponse }>()
+  const [pendingSkipSessionId, setPendingSkipSessionId] = useState<string>()
+  const [skipActionKind, setSkipActionKind] = useState<'skip' | 'unskip'>()
+  const fallbackQueue = useMemo(() => new ConsolidationQueue(props.api), [props.api])
+  const queue = props.queue ?? fallbackQueue
+  const queueState = useSyncExternalStore(queue.subscribe, queue.getSnapshot, queue.getSnapshot)
+  const lastCompletedRef = useRef(queueState.completedCount)
   const [modelBusy, setModelBusy] = useState(false)
   const [modelCatalog, setModelCatalog] = useState<ConsolidationModelCatalogResponse>()
   const [modelProvider, setModelProvider] = useState('')
@@ -345,7 +350,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
     }
   }
 
-  const refreshSessions = async (signal?: AbortSignal): Promise<void> => {
+  const refreshSessions = useCallback(async (signal?: AbortSignal): Promise<void> => {
     setSessionBusy(true)
     setError(undefined)
     try {
@@ -360,56 +365,54 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
     } finally {
       if (!signal?.aborted) setSessionBusy(false)
     }
+  }, [props.api])
+
+  useEffect(() => {
+    if (queueState.completedCount === lastCompletedRef.current) return
+    lastCompletedRef.current = queueState.completedCount
+    if (tab === 'sessions') {
+      void refreshSessions()
+    }
+  }, [queueState.completedCount, refreshSessions, tab])
+
+  const consolidateSession = (sessionId: string): void => {
+    setError(undefined)
+    queue.enqueue(sessionId)
   }
 
-  const consolidateSession = async (sessionId: string): Promise<void> => {
-    setConsolidatingSessionId(sessionId)
-    setConsolidationResult(undefined)
-    setError(undefined)
-    try {
-      setConsolidatingSessionId(sessionId)
-      setSessionActionKind('consolidate')
-      setError(undefined)
-      const result = await props.api.consolidateSession(sessionId)
-      setConsolidationResult({ sessionId, result })
-      await refreshSessions()
-    } catch (cause: unknown) {
-      setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
-    } finally {
-      setConsolidatingSessionId(undefined)
-      setSessionActionKind(undefined)
-    }
+  const cancelQueuedSession = (sessionId: string): void => {
+    queue.dequeue(sessionId)
   }
 
   const skipSession = async (sessionId: string): Promise<void> => {
-    setConsolidatingSessionId(sessionId)
-    setSessionActionKind('skip')
+    setPendingSkipSessionId(sessionId)
+    setSkipActionKind('skip')
     setError(undefined)
     try {
       const result = await props.api.skipSession(sessionId)
-      setConsolidationResult({ sessionId, result })
+      queue.recordResult(sessionId, result)
       await refreshSessions()
     } catch (cause: unknown) {
       setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
     } finally {
-      setConsolidatingSessionId(undefined)
-      setSessionActionKind(undefined)
+      setPendingSkipSessionId(undefined)
+      setSkipActionKind(undefined)
     }
   }
 
   const unskipSession = async (sessionId: string): Promise<void> => {
-    setConsolidatingSessionId(sessionId)
-    setSessionActionKind('unskip')
+    setPendingSkipSessionId(sessionId)
+    setSkipActionKind('unskip')
     setError(undefined)
     try {
       await props.api.unskipSession(sessionId)
-      setConsolidationResult(undefined)
+      queue.clearFeedback(sessionId)
       await refreshSessions()
     } catch (cause: unknown) {
       setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
     } finally {
-      setConsolidatingSessionId(undefined)
-      setSessionActionKind(undefined)
+      setPendingSkipSessionId(undefined)
+      setSkipActionKind(undefined)
     }
   }
 
@@ -735,7 +738,18 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
               <h3 style={memorySectionStyles.workspaceTitle}>{t('sessionCandidates')}</h3>
               <p style={memorySectionStyles.subtitle}>{t('sessionCandidateHelp')}</p>
             </div>
-            <span style={memorySectionStyles.muted}>{t('sessionCount', { count: sessions?.sessions.length ?? 0 })}</span>
+            <div style={memorySectionStyles.actions}>
+              <span style={memorySectionStyles.muted}>{t('sessionCount', { count: sessions?.sessions.length ?? 0 })}</span>
+              {queueState.queuedSessionIds.length > 0 ? (
+                <MemoryButton
+                  type="button"
+                  style={memorySectionStyles.button}
+                  onClick={() => { queue.clearQueued() }}
+                >
+                  {t('sessionQueueClear', { count: queueState.queuedSessionIds.length })}
+                </MemoryButton>
+              ) : null}
+            </div>
           </header>
           {sessionBusy && sessions === undefined ? <p>{t('loading')}</p> : null}
           {sessions?.available === false ? <p style={memorySectionStyles.validation}>{t('sessionUnavailable')}</p> : null}
@@ -774,7 +788,13 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                     </span>
                   </header>
                   <div style={memorySectionStyles.sessionList}>
-                    {selectedSessionWorkspace.sessions.map(session => (
+                    {selectedSessionWorkspace.sessions.map((session) => {
+                      const isConsolidating = queueState.activeSessionId === session.sessionId
+                      const queuePosition = queueState.queuedSessionIds.indexOf(session.sessionId) + 1
+                      const isSkipBusy = pendingSkipSessionId === session.sessionId
+                      const cardResult = queueState.results[session.sessionId]
+                      const cardError = queueState.errors[session.sessionId]
+                      return (
                       <article key={session.sessionId} style={memorySectionStyles.sessionCard}>
                         <header style={memorySectionStyles.recordHeading}>
                           <div style={memorySectionStyles.sessionIdentity}>
@@ -807,37 +827,38 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                               state: t(sessionReceiptStateKey(session.latestReceipt.state)),
                             })}</span>
                         </div>
-                        {consolidationResult?.sessionId === session.sessionId
+                        {cardResult !== undefined
                           ? <>
-                              <p style={memorySectionStyles.sessionResult}>{consolidationResult.result.recovered
+                              <p style={memorySectionStyles.sessionResult}>{cardResult.recovered
                                 ? t('sessionConsolidationRecovered', {
-                                  state: t(sessionReceiptStateKey(consolidationResult.result.status)),
+                                  state: t(sessionReceiptStateKey(cardResult.status)),
                                 })
-                                : consolidationResult.result.status === 'committed'
-                                  ? t('sessionConsolidationCommitted', { count: consolidationResult.result.changeCount })
-                                  : consolidationResult.result.status === 'no-change'
+                                : cardResult.status === 'committed'
+                                  ? t('sessionConsolidationCommitted', { count: cardResult.changeCount })
+                                  : cardResult.status === 'no-change'
                                     ? t('sessionConsolidationNoChange')
                                     : t('sessionConsolidationResult', {
-                                      state: t(sessionReceiptStateKey(consolidationResult.result.status)),
+                                      state: t(sessionReceiptStateKey(cardResult.status)),
                                     })}</p>
-                              {consolidationResult.result.debugLoggingEnabled
+                              {cardResult.debugLoggingEnabled
                                 ? <code style={memorySectionStyles.debugPath}>{t('sessionDebugLog', {
-                                    path: consolidationResult.result.debugLogPath
-                                      ?? `${status?.root ?? '$DSH_HOME/memory'}/debug/${consolidationResult.result.reviewId}/attempt-${consolidationResult.result.attempt}.jsonl`,
+                                    path: cardResult.debugLogPath
+                                      ?? `${status?.root ?? '$DSH_HOME/memory'}/debug/${cardResult.reviewId}/attempt-${cardResult.attempt}.jsonl`,
                                   })}</code>
                                 : null}
                             </>
                           : null}
+                        {cardError !== undefined ? <p role="alert" style={memorySectionStyles.error}>{cardError}</p> : null}
                         {session.eligible && !sessionIsConsolidated(session) ? (
                           <div style={memorySectionStyles.actions}>
                             {sessionIsSkipped(session) ? (
                               <MemoryButton
                                 type="button"
                                 style={memorySectionStyles.button}
-                                disabled={consolidatingSessionId !== undefined}
+                                disabled={isSkipBusy}
                                 onClick={() => { void unskipSession(session.sessionId) }}
                               >
-                                {consolidatingSessionId === session.sessionId && sessionActionKind === 'unskip'
+                                {isSkipBusy && skipActionKind === 'unskip'
                                   ? t('sessionUnskipping')
                                   : t('sessionUnskip')}
                               </MemoryButton>
@@ -846,30 +867,41 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                                 <MemoryButton
                                   type="button"
                                   style={memorySectionStyles.button}
-                                  disabled={consolidatingSessionId !== undefined}
+                                  disabled={isConsolidating || queuePosition > 0 || isSkipBusy}
                                   onClick={() => { void skipSession(session.sessionId) }}
                                 >
-                                  {consolidatingSessionId === session.sessionId && sessionActionKind === 'skip'
+                                  {isSkipBusy && skipActionKind === 'skip'
                                     ? t('sessionSkipping')
                                     : t('sessionSkip')}
                                 </MemoryButton>
-                                <MemoryButton
-                                  type="button"
-                                  variant="primary"
-                                  style={memorySectionStyles.primaryButton}
-                                  disabled={consolidatingSessionId !== undefined}
-                                  onClick={() => { void consolidateSession(session.sessionId) }}
-                                >
-                                  {consolidatingSessionId === session.sessionId && sessionActionKind === 'consolidate'
-                                    ? t('sessionConsolidating')
-                                    : t('sessionConsolidate')}
-                                </MemoryButton>
+                                {queuePosition > 0 ? (
+                                  <MemoryButton
+                                    type="button"
+                                    style={memorySectionStyles.button}
+                                    onClick={() => { cancelQueuedSession(session.sessionId) }}
+                                  >
+                                    {t('sessionQueuedCancel', { position: queuePosition })}
+                                  </MemoryButton>
+                                ) : (
+                                  <MemoryButton
+                                    type="button"
+                                    variant="primary"
+                                    style={memorySectionStyles.primaryButton}
+                                    disabled={isConsolidating || isSkipBusy}
+                                    onClick={() => { consolidateSession(session.sessionId) }}
+                                  >
+                                    {isConsolidating
+                                      ? t('sessionConsolidating')
+                                      : t('sessionConsolidate')}
+                                  </MemoryButton>
+                                )}
                               </>
                             )}
                           </div>
                         ) : null}
                       </article>
-                    ))}
+                      )
+                    })}
                   </div>
                 </>
               )}
