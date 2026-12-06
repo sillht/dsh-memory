@@ -325,4 +325,21 @@ describe('ConsolidationReceiptStore', () => {
     expect(receipts.listCommittingBySourceSession('source-session')).toEqual([])
     expect(() => receipts.listCommittingBySourceSession(' ')).toThrow(/must not be empty/)
   })
+
+  it('skips a single corrupted receipt file during scans while keeping valid receipts intact', async () => {
+    const { coordinator, request, store } = await setup()
+    const committed = await coordinator.commit(request)
+    expect(committed.outcome).toBe('committed')
+
+    const warnings: string[] = []
+    const dir = join(store.root, 'reviews')
+    const corruptId = `review-${'f'.repeat(64)}`
+    writeFileSync(join(dir, `${corruptId}.md`), 'not-valid-frontmatter', 'utf8')
+
+    const resilient = new ConsolidationReceiptStore(dir, () => new Date(), message => warnings.push(message))
+    const latest = resilient.latestBySourceSessions(new Map([['source-session', request.input.source.revision]]))
+    expect(latest.get('source-session')?.reviewId).toBe(request.input.reviewId)
+    expect(resilient.listCommittingBySourceSession('source-session')).toEqual([])
+    expect(warnings.some(msg => msg.includes(`${corruptId}.md`))).toBe(true)
+  })
 })

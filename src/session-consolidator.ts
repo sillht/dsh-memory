@@ -106,7 +106,18 @@ export class SessionConsolidator {
       )
     }
 
-    const inspection = await this.persistence.inspect(sessionId, signal)
+    let inspection: MemorySessionInspection
+    try {
+      inspection = await this.persistence.inspect(sessionId, signal)
+    } catch (cause: unknown) {
+      if (isMissingFileError(cause)) {
+        throw new SessionConsolidationError(
+          'not-found',
+          `Session "${sessionId}" log file is missing (it may have been removed externally)`,
+        )
+      }
+      throw cause
+    }
     signal?.throwIfAborted()
     assertInspectionMatches(first, inspection)
     const [global, workspace] = await Promise.all([
@@ -237,4 +248,16 @@ export function reviewIdOf(version: string, snapshot: MemorySessionSnapshot, wor
 
 function errorMessage(value: unknown): string {
   return value instanceof Error ? value.message : String(value)
+}
+
+function isMissingFileError(error: unknown, depth = 0): boolean {
+  if (error === null || error === undefined || depth > 3) return false
+  if (typeof error === 'object') {
+    const code = (error as { code?: unknown }).code
+    if (code === 'ENOENT') return true
+    const message = (error as { message?: unknown }).message
+    if (typeof message === 'string' && /\bENOENT\b/u.test(message)) return true
+    if ('cause' in error) return isMissingFileError((error as { cause?: unknown }).cause, depth + 1)
+  }
+  return typeof error === 'string' && /\bENOENT\b/u.test(error)
 }

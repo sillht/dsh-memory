@@ -122,9 +122,17 @@ export function apply(ctx: Context, config: Config = {}): void {
   const store = new MarkdownMemoryStore(ctx)
   store.initialize()
   const observations = new MemoryObservationRegistry(store)
-  const receipts = new ConsolidationReceiptStore(join(store.root, 'reviews'))
+  const receipts = new ConsolidationReceiptStore(
+    join(store.root, 'reviews'),
+    () => new Date(),
+    message => ctx.logger.warn(message),
+  )
   const inChatMarkers = new InChatConsolidationStore(join(store.root, 'reviews'))
-  const consolidationSettings = new ConsolidationSettingsStore(store.root, workerConfig)
+  const consolidationSettings = new ConsolidationSettingsStore(
+    store.root,
+    workerConfig,
+    message => ctx.logger.warn(message),
+  )
   let workspaceRegistry: MemoryWorkspaceRegistry | undefined
   const workerWorkspace = new DedicatedConsolidationWorkspace(
     join(store.root, CONSOLIDATION_WORKSPACE_DIRECTORY),

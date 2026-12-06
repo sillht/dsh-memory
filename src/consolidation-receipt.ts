@@ -108,6 +108,7 @@ export class ConsolidationReceiptStore {
   constructor(
     readonly directory: string,
     private readonly now: () => Date = () => new Date(),
+    private readonly warn: (message: string) => void = () => undefined,
   ) {}
 
   read(reviewId: string): ConsolidationReceipt | undefined {
@@ -121,9 +122,7 @@ export class ConsolidationReceiptStore {
   listCommittingBySourceSession(sourceSessionId: string): ConsolidationReceipt[] {
     if (sourceSessionId.trim() === '') throw new TypeError('source Session id must not be empty')
     if (!existsSync(this.directory)) return []
-    return readdirSync(this.directory, { withFileTypes: true })
-      .filter(entry => entry.isFile() && /^review-[a-f0-9]{64}\.md$/u.test(entry.name))
-      .map(entry => this.read(entry.name.slice(0, -3))!)
+    return this.listAll()
       .filter(receipt => receipt.sourceSessionId === sourceSessionId && receipt.state === 'committing')
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.reviewId.localeCompare(right.reviewId))
   }
@@ -192,9 +191,19 @@ export class ConsolidationReceiptStore {
 
   private listAll(): ConsolidationReceipt[] {
     if (!existsSync(this.directory)) return []
-    return readdirSync(this.directory, { withFileTypes: true })
-      .filter(entry => entry.isFile() && /^review-[a-f0-9]{64}\.md$/u.test(entry.name))
-      .map(entry => this.read(entry.name.slice(0, -3))!)
+    const receipts: ConsolidationReceipt[] = []
+    for (const entry of readdirSync(this.directory, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^review-[a-f0-9]{64}\.md$/u.test(entry.name)) continue
+      const reviewId = entry.name.slice(0, -3)
+      try {
+        const parsed = this.read(reviewId)
+        if (parsed !== undefined) receipts.push(parsed)
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error)
+        this.warn(`dsh-memory: skipped unreadable receipt ${entry.name}: ${message}`)
+      }
+    }
+    return receipts
   }
 }
 

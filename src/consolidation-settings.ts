@@ -45,19 +45,29 @@ export class ConsolidationSettingsStore {
     private readonly defaults: Pick<ConsolidationWorkerConfig, 'provider' | 'model'> & {
       readonly persistWorkerSessions?: boolean
     },
+    private readonly warn?: (message: string) => void,
   ) {
     this.path = join(root, 'settings.yml')
   }
 
   read(): ConsolidationSettingsView {
-    const settings = existsSync(this.path)
-      ? parseSettings(readFileSync(this.path, 'utf8'))
-      : {
-        selection: validateSelection(this.defaults),
-        debugEnabled: false,
-        persistWorkerSessions: this.defaults.persistWorkerSessions ?? false,
-      }
-    return { ...settings, revision: settingsRevision(settings) }
+    const fallback = {
+      selection: validateSelection(this.defaults),
+      debugEnabled: false,
+      persistWorkerSessions: this.defaults.persistWorkerSessions ?? false,
+    }
+    if (!existsSync(this.path)) {
+      return { ...fallback, revision: settingsRevision(fallback) }
+    }
+    try {
+      const settings = parseSettings(readFileSync(this.path, 'utf8'))
+      return { ...settings, revision: settingsRevision(settings) }
+    } catch (error: unknown) {
+      if (this.warn === undefined) throw error
+      const message = error instanceof Error ? error.message : String(error)
+      this.warn(`dsh-memory: failed to read settings.yml, falling back to defaults: ${message}`)
+      return { ...fallback, revision: settingsRevision(fallback) }
+    }
   }
 
   commit(input: {
