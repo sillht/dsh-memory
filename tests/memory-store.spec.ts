@@ -1,9 +1,10 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  defaultMemoryRoot,
   MarkdownMemoryStore,
   MemoryConflictError,
   MemoryValidationError,
@@ -266,5 +267,27 @@ describe('MarkdownMemoryStore', () => {
     expect(memory.renderContext()).not.toContain('### Current Workspace Memory Index')
     expect(memory.renderContext()).not.toContain('Revision:')
     expect(memory.renderContext()).not.toContain('sha256:')
+  })
+
+  it('resolves defaultMemoryRoot from DSH_HOME or os.homedir without falling back to cwd', () => {
+    const prevDshHome = process.env.DSH_HOME
+    const prevHome = process.env.HOME
+    try {
+      delete process.env.DSH_HOME
+      delete process.env.HOME
+      expect(defaultMemoryRoot()).toBe(join(homedir(), '.dsh', 'memory'))
+
+      process.env.DSH_HOME = '   '
+      expect(defaultMemoryRoot()).toBe(join(homedir(), '.dsh', 'memory'))
+
+      const customHome = join(tmpdir(), 'custom-dsh-home')
+      process.env.DSH_HOME = customHome
+      expect(defaultMemoryRoot()).toBe(join(resolve(customHome), 'memory'))
+    } finally {
+      if (prevDshHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = prevDshHome
+      if (prevHome === undefined) delete process.env.HOME
+      else process.env.HOME = prevHome
+    }
   })
 })

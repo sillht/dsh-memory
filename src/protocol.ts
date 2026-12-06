@@ -105,6 +105,7 @@ export interface SessionConsolidateResponse {
   attempt: number
   changeCount: number
   debugLoggingEnabled: boolean
+  debugLogPath?: string
 }
 
 export interface SessionUnskipResponse {
@@ -367,7 +368,10 @@ export function parseSessionListResponse(value: unknown): SessionListResponse {
 /** Parse one terminal manual consolidation result on both sides of the wire. */
 export function parseSessionConsolidateResponse(value: unknown): SessionConsolidateResponse {
   const record = requireRecord(value, 'session consolidate response')
-  requireExactKeys(record, ['status', 'recovered', 'reviewId', 'attempt', 'changeCount', 'debugLoggingEnabled'], 'session consolidate response')
+  const expectedKeys = 'debugLogPath' in record
+    ? ['status', 'recovered', 'reviewId', 'attempt', 'changeCount', 'debugLoggingEnabled', 'debugLogPath']
+    : ['status', 'recovered', 'reviewId', 'attempt', 'changeCount', 'debugLoggingEnabled']
+  requireExactKeys(record, expectedKeys, 'session consolidate response')
   if (!isTerminalReceiptState(record.status)) throw new TypeError('session consolidate response.status must be terminal')
   if (typeof record.recovered !== 'boolean') throw new TypeError('session consolidate response.recovered must be a boolean')
   if (!isConsolidationReviewId(record.reviewId)) {
@@ -376,6 +380,9 @@ export function parseSessionConsolidateResponse(value: unknown): SessionConsolid
   if (!isNonNegativeInteger(record.attempt)) throw new TypeError('session consolidate response.attempt must be a non-negative integer')
   if (!isNonNegativeInteger(record.changeCount)) throw new TypeError('session consolidate response.changeCount must be a non-negative integer')
   if (typeof record.debugLoggingEnabled !== 'boolean') throw new TypeError('session consolidate response.debugLoggingEnabled must be a boolean')
+  const debugLogPath = 'debugLogPath' in record
+    ? requireNonEmptySingleLine(record.debugLogPath, 'session consolidate response.debugLogPath')
+    : undefined
   return {
     status: record.status,
     recovered: record.recovered,
@@ -383,6 +390,7 @@ export function parseSessionConsolidateResponse(value: unknown): SessionConsolid
     attempt: record.attempt,
     changeCount: record.changeCount,
     debugLoggingEnabled: record.debugLoggingEnabled,
+    ...(debugLogPath === undefined ? {} : { debugLogPath }),
   }
 }
 

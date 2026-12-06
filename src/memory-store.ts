@@ -10,6 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { parse, stringify } from 'yaml'
@@ -434,11 +435,11 @@ function readWorkspaceDirectory(requestedDirectory: string): WorkspaceMemoryView
   return { records, index, revision: workspaceRevision(sources) }
 }
 
-/** Resolve `$DSH_HOME/memory`, falling back to `~/.dsh/memory`. */
+/** Resolve `$DSH_HOME/memory`, falling back to `~/.dsh/memory` via `os.homedir()`. */
 export function defaultMemoryRoot(): string {
   const configured = process.env.DSH_HOME?.trim()
   const dshHome = configured === undefined || configured === ''
-    ? join(process.env.HOME ?? process.cwd(), '.dsh')
+    ? join(homedir(), '.dsh')
     : resolve(configured)
   return join(dshHome, 'memory')
 }
