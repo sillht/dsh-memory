@@ -197,4 +197,19 @@ describe('SessionConsolidator input preparation', () => {
     }, { get() { return undefined } })
     await expect(mismatch.prepare('source-session')).rejects.toMatchObject({ code: 'inspection-mismatch' })
   })
+
+  it('converts ENOENT during inspect into a structured not-found consolidation error', async () => {
+    const missing = new SessionConsolidator(createStore(), {
+      async listSnapshots() { return [snapshot()] },
+      async inspect() {
+        throw Object.assign(new Error('ENOENT: no such file or directory, open session.v4.jsonl.zstd'), {
+          code: 'ENOENT',
+        })
+      },
+    }, { get() { return undefined } })
+    await expect(missing.prepare('source-session')).rejects.toMatchObject({
+      code: 'not-found',
+      message: expect.stringContaining('log file is missing'),
+    })
+  })
 })

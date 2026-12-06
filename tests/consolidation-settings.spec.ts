@@ -45,10 +45,23 @@ describe('ConsolidationSettingsStore', () => {
     })).toMatchObject({ status: 'conflict' })
   })
 
-  it('rejects malformed settings files', () => {
+  it('rejects malformed settings files in strict mode and falls back safely when warn is provided', () => {
     const { root, store } = setup()
     writeFileSync(join(root, 'settings.yml'), 'format: 1\nprovider: ok\nmodel: ok\nsecret: no\n')
     expect(() => store.read()).toThrow(/unknown fields/)
+
+    const warnings: string[] = []
+    const resilient = new ConsolidationSettingsStore(
+      root,
+      { provider: 'default', model: 'cheap' },
+      message => warnings.push(message),
+    )
+    expect(resilient.read()).toMatchObject({
+      selection: { provider: 'default', model: 'cheap' },
+      debugEnabled: false,
+      persistWorkerSessions: false,
+    })
+    expect(warnings).toHaveLength(1)
   })
 
   it('reads format 1 and format 2 settings with persistWorkerSessions disabled', () => {
