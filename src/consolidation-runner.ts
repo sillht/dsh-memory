@@ -88,16 +88,14 @@ export class SessionConsolidationRunner {
         })
       }
 
-      const attempt = nextAttempt(existing)
-      const workerSessionId = workerSessionIdOf(input.reviewId, attempt)
-      const workerConfig = { ...this.worker.config }
-      const debugIdentity = { reviewId: input.reviewId, attempt }
-      this.debug?.record(debugIdentity, 'runner-attempt', {
-        sourceSessionId: input.source.sessionId,
-        provider: workerConfig.provider,
-        model: workerConfig.model,
-      })
       if (input.source.evidence.length === 0) {
+        const attempt = nextAttempt(existing)
+        const workerConfig = { ...this.worker.config }
+        this.debug?.record({ reviewId: input.reviewId, attempt }, 'runner-attempt', {
+          sourceSessionId: input.source.sessionId,
+          provider: workerConfig.provider,
+          model: workerConfig.model,
+        })
         const plan = this.consolidator.planProposal(input, { outcome: 'no-change', changes: [] })
         const committed = await this.commits.commitWithinReviewLock({
           input,
@@ -110,41 +108,61 @@ export class SessionConsolidationRunner {
         this.inChatStore?.clear(sessionId)
         return committed
       }
-      try {
-        const produced = await this.worker.run(input, attempt, signal)
-        if (produced.workerSessionId !== workerSessionId) {
-          throw new SessionConsolidationRunError('worker-mismatch', 'worker returned an unexpected Session id')
-        }
+
+      const maxMalformedRetries = 1
+      let priorReceipt = existing
+      for (let retry = 0; ; retry += 1) {
+        const attempt = nextAttempt(priorReceipt)
+        const workerSessionId = workerSessionIdOf(input.reviewId, attempt)
+        const workerConfig = { ...this.worker.config }
+        const debugIdentity = { reviewId: input.reviewId, attempt }
+        this.debug?.record(debugIdentity, 'runner-attempt', {
+          sourceSessionId: input.source.sessionId,
+          provider: workerConfig.provider,
+          model: workerConfig.model,
+          ...(retry > 0 ? { autoRetry: retry } : {}),
+        })
         try {
-          const committed = await this.commits.commitWithinReviewLock({
+          const produced = await this.worker.run(input, attempt, signal)
+          if (produced.workerSessionId !== workerSessionId) {
+            throw new SessionConsolidationRunError('worker-mismatch', 'worker returned an unexpected Session id')
+          }
+          try {
+            const committed = await this.commits.commitWithinReviewLock({
+              input,
+              plan: produced.plan,
+              attempt,
+              workerSessionId,
+              workerConfig,
+              ...(signal === undefined ? {} : { signal }),
+            })
+            this.inChatStore?.clear(sessionId)
+            return committed
+          } catch (error: unknown) {
+            if (this.receipts.read(input.reviewId)?.state === 'committing'
+              || error instanceof SessionConsolidationError) throw error
+            throw new SessionConsolidationRunError('commit-failed', 'consolidation commit failed before durable intent')
+          }
+        } catch (error: unknown) {
+          const current = this.receipts.read(input.reviewId)
+          if (current?.state === 'committing') throw error
+          const state = classifyFailure(error, signal)
+          this.debug?.failure(debugIdentity, `runner-${state}`, error)
+          const receipt = createFailedConsolidationReceipt({
             input,
-            plan: produced.plan,
             attempt,
             workerSessionId,
             workerConfig,
-            ...(signal === undefined ? {} : { signal }),
-          })
-          this.inChatStore?.clear(sessionId)
-          return committed
-        } catch (error: unknown) {
-          if (this.receipts.read(input.reviewId)?.state === 'committing'
-            || error instanceof SessionConsolidationError) throw error
-          throw new SessionConsolidationRunError('commit-failed', 'consolidation commit failed before durable intent')
+            state,
+          }, this.receipts.timestamp(), current ?? priorReceipt)
+          this.receipts.write(receipt)
+          if (state === 'provider-failed' && retry < maxMalformedRetries && isMalformedResponseFailure(error)) {
+            this.debug?.record(debugIdentity, 'runner-malformed-retry', { nextAttempt: attempt + 1 })
+            priorReceipt = receipt
+            continue
+          }
+          return { outcome: state, recovered: false, receipt }
         }
-      } catch (error: unknown) {
-        const current = this.receipts.read(input.reviewId)
-        if (current?.state === 'committing') throw error
-        const state = classifyFailure(error, signal)
-        this.debug?.failure(debugIdentity, `runner-${state}`, error)
-        const receipt = createFailedConsolidationReceipt({
-          input,
-          attempt,
-          workerSessionId,
-          workerConfig,
-          state,
-        }, this.receipts.timestamp(), current ?? existing)
-        this.receipts.write(receipt)
-        return { outcome: state, recovered: false, receipt }
       }
     })
   }
@@ -253,4 +271,18 @@ function classifyFailure(
   if (error instanceof ConsolidationProviderError) return 'provider-failed'
   if (error instanceof ConsolidationEvidenceTooLargeError) return 'evidence-too-large'
   return 'internal-error'
+}
+
+const MALFORMED_JSON_PATTERN = /MALFORMED_RESPONSE|Expected .* in JSON|after property value in JSON|Unterminated string in JSON|Unexpected token .* in JSON/iu
+
+function isMalformedResponseFailure(error: unknown, depth = 0): boolean {
+  if (error === null || error === undefined || depth > 4) return false
+  if (typeof error === 'object') {
+    const code = (error as { code?: unknown }).code
+    if (code === 'MALFORMED_RESPONSE') return true
+    const message = (error as { message?: unknown }).message
+    if (typeof message === 'string' && MALFORMED_JSON_PATTERN.test(message)) return true
+    if ('cause' in error) return isMalformedResponseFailure((error as { cause?: unknown }).cause, depth + 1)
+  }
+  return typeof error === 'string' && MALFORMED_JSON_PATTERN.test(error)
 }

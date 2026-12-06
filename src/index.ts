@@ -259,6 +259,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       '/memory',
       (endpoint, payload, signal) => handleMemoryRpc(
         store,
+        debug,
         () => sessionCatalog,
         () => sessionRunner,
         () => llmCatalog,
@@ -384,6 +385,7 @@ function createMemoryUpdateTool(
 
 async function handleMemoryRpc(
   store: MarkdownMemoryStore,
+  debug: ConsolidationDebugStore,
   getSessionCatalog: () => SessionCatalog | undefined,
   getSessionRunner: () => SessionConsolidationRunner | undefined,
   getLlmCatalog: () => MemoryLlmCatalog | undefined,
@@ -451,6 +453,9 @@ async function handleMemoryRpc(
         const debugLoggingEnabled = consolidationSettings.read().debugEnabled
         const result = await runner.run(input.sessionId, signal)
         const latestAttempt = result.receipt.attempts.at(-1)?.attempt ?? 0
+        const debugLogPath = debugLoggingEnabled && latestAttempt >= 1
+          ? debug.pathFor({ reviewId: result.receipt.reviewId, attempt: latestAttempt })
+          : undefined
         return { ok: true, value: parseSessionConsolidateResponse({
           status: result.outcome,
           recovered: result.recovered,
@@ -458,6 +463,7 @@ async function handleMemoryRpc(
           attempt: latestAttempt,
           changeCount: result.receipt.changes.length,
           debugLoggingEnabled,
+          ...(debugLogPath === undefined ? {} : { debugLogPath }),
         }) }
       }
       case 'sessions/skip': {

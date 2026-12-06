@@ -101,6 +101,18 @@ describe('Memory RPC protocol', () => {
       debugLoggingEnabled: true,
     })).toMatchObject({ status: 'committed', attempt: 1, changeCount: 2 })
     expect(parseSessionConsolidateResponse({
+      status: 'committed',
+      recovered: false,
+      reviewId: `review-${'a'.repeat(64)}`,
+      attempt: 1,
+      changeCount: 2,
+      debugLoggingEnabled: true,
+      debugLogPath: '/tmp/.dsh/memory/debug/review/attempt-1.jsonl',
+    })).toMatchObject({
+      status: 'committed',
+      debugLogPath: '/tmp/.dsh/memory/debug/review/attempt-1.jsonl',
+    })
+    expect(parseSessionConsolidateResponse({
       status: 'evidence-too-large',
       recovered: false,
       reviewId: `review-${'c'.repeat(64)}`,
@@ -227,6 +239,15 @@ describe('Memory RPC protocol', () => {
       changeCount: 0,
       debugLoggingEnabled: false,
     })).toThrow(/terminal/)
+    expect(() => parseSessionConsolidateResponse({
+      status: 'committed',
+      recovered: false,
+      reviewId: `review-${'a'.repeat(64)}`,
+      attempt: 1,
+      changeCount: 0,
+      debugLoggingEnabled: true,
+      debugLogPath: '',
+    })).toThrow(/single line/)
     expect(() => parseConsolidationModelCatalogResponse({
       available: false,
       selection: { provider: 'p', model: 'm' },

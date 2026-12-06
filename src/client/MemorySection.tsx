@@ -822,8 +822,8 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                                     })}</p>
                               {consolidationResult.result.debugLoggingEnabled
                                 ? <code style={memorySectionStyles.debugPath}>{t('sessionDebugLog', {
-                                    reviewId: consolidationResult.result.reviewId,
-                                    attempt: consolidationResult.result.attempt,
+                                    path: consolidationResult.result.debugLogPath
+                                      ?? `${status?.root ?? '$DSH_HOME/memory'}/debug/${consolidationResult.result.reviewId}/attempt-${consolidationResult.result.attempt}.jsonl`,
                                   })}</code>
                                 : null}
                             </>
@@ -951,7 +951,13 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                 <small style={memorySectionStyles.settingHelp}>{t('debugHelp')}</small>
               </span>
             </label>
-            {debugEnabled ? <p style={memorySectionStyles.muted}>{t('debugLocation')}</p> : null}
+            {debugEnabled
+              ? <p style={memorySectionStyles.muted}>{t('debugLocation', {
+                  path: status === undefined
+                    ? '$DSH_HOME/memory/debug'
+                    : `${status.root}${status.root.includes('\\') ? '\\' : '/'}debug`,
+                })}</p>
+              : null}
           </section>
           <div style={memorySectionStyles.actions}>
             <MemoryButton

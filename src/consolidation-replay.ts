@@ -79,7 +79,7 @@ function replayEvidence(events: readonly unknown[]): Record<string, unknown> {
     if (record?.type !== 'user/message') return []
     const data = eventRecord(record.data)
     const source = eventRecord(data?.source)
-    if (source?.kind !== 'plugin' || source.plugin !== 'dsh-memory' || !Array.isArray(data?.content)) return []
+    if (!isPluginEvidenceSource(source) || !Array.isArray(data?.content)) return []
     const texts = data.content.flatMap((block) => {
       const content = eventRecord(block)
       return content?.type === 'text' && typeof content.text === 'string' ? [content.text] : []
@@ -133,6 +133,12 @@ function replayProposal(events: readonly unknown[]): unknown {
     throw new ConsolidationReplayError('worker Session must contain exactly one final proposal tool call')
   }
   return finals[0]
+}
+
+function isPluginEvidenceSource(source: Record<string, unknown> | undefined): boolean {
+  if (source === undefined) return false
+  return source.kind === 'plugin:dsh-memory'
+    || (source.kind === 'plugin' && source.plugin === 'dsh-memory')
 }
 
 function eventRecord(value: unknown): Record<string, unknown> | undefined {
