@@ -2,17 +2,18 @@
   <img src="docs/assets/dsh-memory-logo.png" alt="dsh-memory logo" width="180" />
 </p>
 
-<h1 align="center">dsh-memory</h1>
+<h1 align="center">@sillht/dsh-memory</h1>
 
 <p align="center">
   Claude Code-inspired Auto Memory meets Codex-inspired Session consolidation, bringing simple, transparent, and context-efficient long-term memory to DeepSeek Harness.
 </p>
 
 <p align="center">
-  <a href="README.md">中文</a> · English
+  <a href="README.md">中文</a> · English · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
+  <img src="https://badgen.net/badge/version/1.2.1/blue" alt="version 1.2.1" />
   <img src="https://badgen.net/badge/license/MIT/green" alt="MIT license" />
   <img src="https://badgen.net/badge/format/DSH%20bundle/8257D0" alt="DSH bundle" />
 </p>
@@ -22,6 +23,8 @@
 [Design inspiration](#design-inspiration-claude-code--codex) · [Capabilities](#core-capabilities) · [Installation](#installation) · [Getting started](#getting-started) · [Evaluation](#evaluation) · [Data and privacy](#data-and-privacy) · [Documentation](#documentation)
 
 </div>
+
+> **Fork Notice**: This repository is a personal enhanced fork of [`hr98w/dsh-memory`](https://github.com/hr98w/dsh-memory) (v0.1.5), published as `@sillht/dsh-memory` (currently **v1.2.1**). Key enhancements include **Windows default path & debug log path fixes**, **malformed JSON auto-retry**, **click-to-queue serial consolidation**, **stealth consolidation by default (zero temp session/cache residue)**, and **resilience hardening**. See [CHANGELOG.md](CHANGELOG.md) for full details (maintained primarily in Chinese alongside [README.md](README.md)).
 
 ## Memory that carries forward
 
@@ -54,13 +57,14 @@ Instead of introducing a vector database or a separate memory service, `dsh-memo
 
 | Capability | Description |
 |---|---|
-| Local Markdown | Authoritative memory lives under `$DSH_HOME/memory` and can be read or backed up directly |
+| Local Markdown | Authoritative memory lives under `$DSH_HOME/memory` (defaults to the OS home directory when `DSH_HOME` is unset, compatible with Windows Desktop and Web) and can be read or backed up directly |
 | Global / Workspace isolation | Global stores cross-project preferences; project facts stay in the current Workspace |
 | Claude Code-style progressive disclosure | Global memory and the current Workspace index are provided first; detailed Markdown is opened only when relevant |
-| Safe writes | The Agent and Web UI use the same write path and refuse to overwrite concurrent changes |
-| Codex-style Session consolidation | Evidence is selected from finished, stable historical Sessions before a dedicated consolidation Agent updates Global and source-Workspace memory |
-| Observability | Every review keeps a result record; optional Debug logs capture stages and error chains without copying conversation bodies or credentials |
-| Bilingual UI | The Memory pages follow the Chinese or English locale selected by DSH Web |
+| Safe writes & resilience | The Agent and Web UI share the same write path and refuse to overwrite concurrent changes; corrupted settings/receipts and missing session files degrade gracefully without crashing |
+| Codex-style queued consolidation | Selects finished, stable historical Sessions with **click-to-queue serial execution** (cancel/clear queue anytime; continues running after closing Settings); updates source-Workspace memory only (Global is modified only via explicit in-chat `memory_update`) and auto-retries once on malformed tool JSON |
+| Stealth consolidation by default | Consolidation runs stealthily without persisting temporary worker sessions, creating a `Memory Consolidation` workspace, or leaving shadow/cache residue; an opt-in "Keep consolidation audit sessions" toggle is available in Settings |
+| Observability | Every review keeps a compact result record; optional Debug logs capture resolved paths, stages, and error chains without copying conversation bodies or credentials |
+| Bilingual UI | The Memory pages follow the Chinese or English locale selected by DSH Web / Desktop |
 
 ## How it works
 
@@ -70,10 +74,10 @@ Agent request
        └─ Agent searches detailed Markdown on demand
 
 Finished DSH Session
-  └─ User starts consolidation
-       └─ Dedicated consolidation Agent can iteratively review and propose Global / source-Workspace changes
+  └─ User clicks consolidate / enqueues for serial processing
+       └─ Dedicated consolidation Agent can iteratively review and propose source-Workspace memory changes (Global is updated only via explicit in-chat calls)
             └─ Host validates evidence, memory scope, and data versions
-                 └─ MemoryStore writes atomically and records the result
+                 └─ MemoryStore writes atomically, records the result, and cleans up ephemeral traces
 ```
 
 The model only proposes memory changes. Deterministic Host code owns memory scope resolution, content validation, version checks, and the final write.
@@ -86,8 +90,8 @@ Memory appears as a dedicated section in DSH Settings:
 |---|---|
 | Global Memory | Read and edit `GLOBAL.md`, which is available across Workspaces |
 | Workspace Memory | Browse, create, update, and delete project-specific memories |
-| Session Consolidation | Browse stable Sessions by Workspace, run a review, and inspect the latest result |
-| Settings | Select an active DSH text model for consolidation and optionally enable Debug logs |
+| Session Consolidation | Browse stable Sessions by Workspace, click to queue serial reviews, cancel/clear queued items, ignore/unignore, and inspect the latest result |
+| Settings | Select an active DSH text model for consolidation and optionally enable Debug logs or "Keep consolidation audit sessions" (both off by default) |
 
 ![dsh-memory Settings page](docs/assets/memory-settings.png)
 
@@ -95,32 +99,35 @@ Memory appears as a dedicated section in DSH Settings:
 
 ### Requirements
 
-- DeepSeek Harness installed and a working `dsh web` command.
+- DeepSeek Harness installed (Desktop or `dsh web`).
 - Building from source also requires Node.js `^22.19.0 || >=24.0.0` and pnpm.
 
-### Install from npm
+### Install from a local `.tgz` package (Recommended)
 
-Install from npm:
+This fork is currently distributed as a local `.tgz` package (not published to npm). Once you have `sillht-dsh-memory-<version>.tgz`, run:
 
 ```sh
-dsh plugin --profile web add @hr98w/dsh-memory
+# DSH Desktop / default profile
+dsh plugin add ./sillht-dsh-memory-1.2.1.tgz
+
+# Or for dsh web
+dsh plugin --profile web add ./sillht-dsh-memory-1.2.1.tgz
 ```
 
-Restart `dsh web` completely after installation.
-
-The plugin targets the DSH 0.2.x Web Connection, RPC, and Session persistence APIs. After updating from 0.1.4 or earlier, fully restart Web; refreshing the page alone is not enough.
+> If you previously installed `@hr98w/dsh-memory` or an older `@sillht/dsh-memory`, remove it before installing the new package. Fully restart DSH Desktop or `dsh web` after installation; refreshing the page alone does not reload Host code.
 
 ### Install from source
 
-After cloning the repository, run these commands from its root:
+After cloning this repository, run these commands from its root:
 
 ```sh
 pnpm install
 pnpm run build
-dsh plugin --profile web add .
+dsh plugin add .
+# Or for dsh web: dsh plugin --profile web add .
 ```
 
-Then restart `dsh web` completely. Bundle composition and the Host ESM entry are loaded at process startup; refreshing the Browser does not apply Host code changes.
+To build a distributable `.tgz` archive, run `pnpm pack` (which runs `pnpm run check` automatically). Fully restart DSH Desktop or `dsh web` after installing or updating.
 
 ## Getting started
 
@@ -142,7 +149,7 @@ Default layout:
 $DSH_HOME/memory/
 ├── GLOBAL.md
 ├── settings.yml
-├── consolidator-workspace/             # dedicated cwd for internal review Sessions
+├── consolidator-workspace/             # dedicated cwd for internal reviews (empty placeholder in stealth mode; not registered as a workspace)
 ├── debug/<review-id>/attempt-<n>.jsonl # written only when Debug is enabled
 ├── reviews/<review-id>.md
 └── workspaces/<workspace-key>/
@@ -152,6 +159,7 @@ $DSH_HOME/memory/
 
 - Web management is enabled only when the page is served from the local machine; the `/memory` channel uses the DSH Connection Host/Origin and browser-auth fence (loopback by default);
 - Web memory-write requests never submit a memory root, absolute path, cwd, or internal Workspace key; the header shows the Host-reported local memory root for diagnostics only;
+- Stealth consolidation is enabled by default: no `Memory Consolidation` workspace is created in the sidebar, and no temporary worker sessions or shadow/cache files are left behind unless you explicitly enable "Keep consolidation audit sessions";
 - Debug is off by default and does not record conversation evidence, memory/model proposal bodies, or API keys;
 - `MEMORY.md` is a rebuildable index; detailed Markdown files are authoritative Workspace data.
 
@@ -174,6 +182,7 @@ Run `pnpm run check` before submitting code. See [docs/development.md](docs/deve
 
 ## Documentation
 
+- [Changelog](CHANGELOG.md): complete version history (v1.0.0 – v1.2.1) and detailed changes since upstream v0.1.5 (in Chinese);
 - [Architecture](docs/architecture.md): implemented components and Host/Browser request flows;
 - [Design](docs/design.md): stable product rules and v0.1 boundaries;
 - [Session consolidation](docs/session-consolidation.md): full flow, state machine, and data contracts;
@@ -186,4 +195,4 @@ The detailed engineering documents are currently maintained in Chinese. Contribu
 
 ## License
 
-[MIT](LICENSE) © 2026 hr98w
+[MIT](LICENSE) © 2026 hr98w (Fork & enhancements by sillht)

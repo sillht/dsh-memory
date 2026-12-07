@@ -2,17 +2,18 @@
   <img src="docs/assets/dsh-memory-logo.png" alt="dsh-memory logo" width="180" />
 </p>
 
-<h1 align="center">dsh-memory</h1>
+<h1 align="center">@sillht/dsh-memory</h1>
 
 <p align="center">
   融合 Claude Code 的 Auto Memory 与 Codex 的 Session 记忆整理，为 DeepSeek Harness 提供简单、透明、上下文友好的长期记忆。
 </p>
 
 <p align="center">
-  中文 · <a href="README.en.md">English</a>
+  中文 · <a href="README.en.md">English</a> · <a href="CHANGELOG.md">更新日志</a>
 </p>
 
 <p align="center">
+  <img src="https://badgen.net/badge/version/1.2.1/blue" alt="version 1.2.1" />
   <img src="https://badgen.net/badge/license/MIT/green" alt="MIT license" />
   <img src="https://badgen.net/badge/format/DSH%20bundle/8257D0" alt="DSH bundle" />
 </p>
@@ -22,6 +23,8 @@
 [设计灵感](#设计灵感claude-code--codex) · [核心能力](#核心能力) · [安装](#安装) · [开始使用](#开始使用) · [评测](#评测) · [数据与隐私](#数据与隐私) · [文档](#文档)
 
 </div>
+
+> **Fork 说明**：本仓库基于 [`hr98w/dsh-memory`](https://github.com/hr98w/dsh-memory)（v0.1.5）二次开发维护，包名为 `@sillht/dsh-memory`（当前版本 **v1.2.1**）。相较上游重点新增了 **Windows 默认路径与调试日志显示修复**、**畸形 JSON 自动重试**、**点击排队串行整理**、**默认无痕整理（零临时会话/缓存残留）** 以及 **缺失会话与损坏文件容错加固**。完整改动记录请查看 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 让记忆延续到下一次对话
 
@@ -54,13 +57,14 @@ Baseline 不提供历史对话；两种记忆模式先读取历史形成记忆�
 
 | 能力 | 说明 |
 |---|---|
-| 本地 Markdown | 权威记忆保存在 `$DSH_HOME/memory`，用户可以直接阅读和备份 |
+| 本地 Markdown | 权威记忆保存在 `$DSH_HOME/memory`（未设置 `DSH_HOME` 时自动按系统主目录解析，兼容 Windows Desktop 与 Web），可直接阅读和备份 |
 | Global / Workspace 隔离 | Global 保存跨项目偏好；项目事实只进入当前 Workspace |
 | Claude Code 式渐进披露 | 先提供 Global 记忆与当前 Workspace 索引，详细 Markdown 只在相关时按需打开 |
-| 安全写入 | Agent 与 Web UI 使用同一套写入机制，检测到并发修改时拒绝直接覆盖 |
-| Codex 式 Session 整理 | 从已结束且稳定的历史 Session 中筛选证据，由独立整理 Agent 仅更新来源 Workspace 记忆（全局记忆仅在对话内显式修改），并支持“忽略 / 撤销忽略”与“对话内已整理”自动标记 |
-| 可观察性 | 每次整理保存结果记录；可选 Debug 日志记录阶段和错误链，但不复制对话正文或凭据 |
-| 双语界面 | Memory 页面跟随 DSH Web 的中文或英文 locale |
+| 安全写入与容错 | Agent 与 Web UI 共用安全写入机制并拒绝并发覆盖；损坏的设置/记录文件与已删除会话均会优雅降级而不崩溃 |
+| Codex 式排队整理 | 筛选已结束且稳定的历史 Session，支持**点击连续排队串行整理**（可取消/清空排队，关闭设置页后台继续执行）；仅更新来源 Workspace 记忆（全局记忆仅在对话内显式修改），模型输出畸形 JSON 时自动重试 1 次 |
+| 默认无痕整理 | 整理默认以无痕模式运行：不落盘临时会话、不创建 `Memory Consolidation` 工作区、自动清理内部缓存与 shadow 残留；需要排错或审计时可在设置页按需开启「保留整理审计会话」 |
+| 可观察性 | 每次整理保存精简结果记录；可选 Debug 日志记录真实路径、阶段和错误链，但不复制对话正文或凭据 |
+| 双语界面 | Memory 页面跟随 DSH Web / Desktop 的中文或英文 locale |
 
 ## 工作方式
 
@@ -70,10 +74,10 @@ Agent 请求
        └─ Agent 按需搜索详细 Markdown
 
 已结束的 DSH Session
-  └─ 用户手动触发整理
-       └─ 独立的整理 Agent 可多轮检查并提出 Global / 来源 Workspace 记忆变化
+  └─ 用户点击整理 / 加入串行队列
+       └─ 独立的整理 Agent 可多轮检查并提出来源 Workspace 记忆变化（Global 仅在对话内显式修改）
             └─ Host 校验证据、记忆归属和数据版本
-                 └─ MemoryStore 原子写入并保存结果
+                 └─ MemoryStore 原子写入、保存结果记录并清理临时痕迹
 ```
 
 模型只负责提出记忆变化；记忆归属、内容校验、版本检查和最终写入均由确定性的 Host 代码负责。
@@ -86,8 +90,8 @@ Memory 会作为 DSH Settings 中的独立栏目出现：
 |---|---|
 | 全局记忆 | 查看和编辑自动提供给所有 Workspace 的 `GLOBAL.md` |
 | 工作区记忆 | 浏览、创建、修改和删除当前项目的详细记忆 |
-| 会话整理 | 按 Workspace 浏览稳定 Session，触发整理并查看最近结果 |
-| 设置 | 从 DSH 已激活的文本模型中选择整理模型，并按需开启 Debug 日志 |
+| 会话整理 | 按 Workspace 浏览稳定 Session，支持点击排队串行整理、取消/清空排队、忽略/撤销忽略并查看最近结果 |
+| 设置 | 从 DSH 已激活的文本模型中选择整理模型，并按需开启 Debug 日志与「保留整理审计会话」（默认均关闭） |
 
 ![dsh-memory 设置页面](docs/assets/memory-settings.png)
 
@@ -95,32 +99,35 @@ Memory 会作为 DSH Settings 中的独立栏目出现：
 
 ### 环境要求
 
-- 已安装 DeepSeek Harness，并且 `dsh web` 可以正常启动。
+- 已安装 DeepSeek Harness（Desktop 或 `dsh web`）。
 - 从源码构建还需要 Node.js `^22.19.0 || >=24.0.0` 和 pnpm。
 
-### npm 安装
+### 安装本地打包的 `.tgz`（推荐）
 
-通过 npm 安装：
+本 Fork 版本目前通过本地打包的 `.tgz` 分发（未发布至 npm）。获取 `sillht-dsh-memory-<version>.tgz` 后执行：
 
 ```sh
-dsh plugin --profile web add @hr98w/dsh-memory
+# DSH Desktop / 默认 profile
+dsh plugin add ./sillht-dsh-memory-1.2.1.tgz
+
+# 如果使用 dsh web
+dsh plugin --profile web add ./sillht-dsh-memory-1.2.1.tgz
 ```
 
-安装完成后请完全重启 `dsh web`。
-
-插件适配 DSH 0.2.x 的 Web Connection、RPC 与 Session persistence 接口；从 0.1.4 或更早版本更新后必须完全重启 Web，不能只刷新页面。
+> 如果此前安装过旧版 `@hr98w/dsh-memory` 或旧版 `@sillht/dsh-memory`，请先移除旧版再安装新版。安装完成后请**完全重启** DSH Desktop 或 `dsh web`（仅刷新页面不会加载新的 Host 代码）。
 
 ### 从源码安装
 
-克隆仓库后，在仓库根目录执行：
+克隆本仓库后，在仓库根目录执行：
 
 ```sh
 pnpm install
 pnpm run build
-dsh plugin --profile web add .
+dsh plugin add .
+# 或用于 dsh web：dsh plugin --profile web add .
 ```
 
-然后完全重启 `dsh web`。Bundle 层和 Host ESM 入口在启动时加载，仅刷新浏览器不会应用 Host 代码变化。
+如需打包成 `.tgz` 供离线安装，可运行 `pnpm pack`（会自动先执行 `pnpm run check`）。安装或更新后请完全重启 DSH Desktop / `dsh web`。
 
 ## 开始使用
 
@@ -142,7 +149,7 @@ dsh plugin --profile web add .
 $DSH_HOME/memory/
 ├── GLOBAL.md
 ├── settings.yml
-├── consolidator-workspace/             # 内部整理 Session 的专属 cwd
+├── consolidator-workspace/             # 内部整理专属 cwd（无痕模式下仅为空目录占位，不注册为工作区）
 ├── debug/<review-id>/attempt-<n>.jsonl # 仅在用户开启 Debug 后写入
 ├── reviews/<review-id>.md
 └── workspaces/<workspace-key>/
@@ -152,6 +159,7 @@ $DSH_HOME/memory/
 
 - Web 管理页面只在本机访问时启用；`/memory` 通道沿用 DSH Connection 的 Host/Origin 与 browser-auth 准入（默认只接受 loopback）；
 - Web 的记忆写入请求不会提交记忆根目录、绝对路径、cwd 或内部 Workspace key；页面顶部仅为本机诊断显示 Host 返回的记忆根目录；
+- 默认开启无痕整理，不会在侧边栏创建 `Memory Consolidation` 工作区，也不会留下临时整理会话或内部 shadow/缓存垃圾；仅在主动勾选「保留整理审计会话」时才会持久化临时会话；
 - Debug 默认关闭，不记录对话证据、记忆正文、模型提议正文或 API key；
 - `MEMORY.md` 是可重建索引，详细 Markdown 文件才是 Workspace 权威数据。
 
@@ -174,6 +182,7 @@ pnpm run check
 
 ## 文档
 
+- [更新日志](CHANGELOG.md)：基于上游 v0.1.5 以来各版本（v1.0.0 ~ v1.2.1）的完整改动说明与学习参考；
 - [架构](docs/architecture.md)：已实现组件和 Host/Browser 请求流；
 - [设计](docs/design.md)：稳定产品规则与第一版边界；
 - [Session 整理设计](docs/session-consolidation.md)：完整流程、状态机和数据契约；
@@ -184,4 +193,4 @@ pnpm run check
 
 ## License
 
-[MIT](LICENSE) © 2026 hr98w
+[MIT](LICENSE) © 2026 hr98w（Fork & enhancements by sillht）
