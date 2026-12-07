@@ -1,38 +1,111 @@
-# Changelog
+# 变更日志（Changelog）
 
-All notable changes to `@sillht/dsh-memory` are documented in this file.
+本文档记录 `@sillht/dsh-memory` 基于原版 [hr98w/dsh-memory](https://github.com/hr98w/dsh-memory)（v0.1.5）所做的全部二次开发、问题修复与架构演进。
 
-## [1.2.1] - 2026-12-07
+写作原则：**既记“改了什么”，也记“为什么改、改在哪个文件、带来什么效果”**，方便后续回溯与学习。
 
-### Fixed
-- **Defensive resilience** ([#2](https://github.com/sillht/dsh-memory/issues/2), [#3](https://github.com/sillht/dsh-memory/pull/3)):
-  - Gracefully convert `ENOENT` during `SessionConsolidator.prepare()` into a structured `not-found` consolidation error instead of surfacing raw internal filesystem errors.
-  - Isolate corrupted `reviews/*.md` files during receipt scans (`listAll` / `listCommittingBySourceSession`) with a warning log instead of failing the entire session list.
-  - Fall back safely to default consolidation settings with a warning log when `settings.yml` is corrupted at Host runtime.
+---
 
-## [1.2.0] - 2026-12-06
+## 一、与原版 `hr98w/dsh-memory` 的核心差异总览
 
-### Added
-- **Stealth consolidation (default on)**:
-  - Added `persistWorkerSessions` setting (default `false`, `settings.yml` format v3 with backward-compatible v1/v2 reads) and an opt-in Settings UI checkbox (`保留整理审计会话` / `Keep consolidation audit Sessions`).
-  - When disabled (default), consolidation runs purely in memory without calling `sessions.flush()`, without registering a `Memory Consolidation` workspace, and without modifying `workspace.json`.
-  - Added deterministic post-dispose cleanup (`src/consolidation-cleanup.ts`) restricted strictly to plugin-owned `session-memory-review-<hash>-attempt-<N>` IDs to remove DSH shadow/cache residue safely.
-  - Added `committing` recovery fallback so stealth runs never deadlock on `pending-recovery`.
+| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory` (v1.2.1) |
+| --- | --- | --- |
+| **全局记忆安全** | 离线会话整理可以修改 `GLOBAL.md`（容易把单项目细节污染到全局） | **三层物理锁死**（提示词 + 工具 Schema + Host 校验），离线整理只改当前工作区，全局记忆仅允许对话中由用户明确指令修改 |
+| **提示词结构** | 英文提示词，底层协议与偏好混写 | **双层解耦中文提示词**：底层协议（勿改）与用户偏好（可自由调整）分离，中文优先并强调沉淀踩坑经验 |
+| **整理噪音与会话产物** | 每次整理都会写盘生成整理会话并创建 `Memory Consolidation` 工作区 | **默认隐形整理**（`1.2.0`）：内存运行、不落盘、不建工作区，并对宿主影子缓存按精确 ID 扫尾；设置页保留“保留整理审计会话”开关按需开启 |
+| **整理交互效率** | 点一个会话就锁死全表按钮，必须干等 20～70 秒再点下一个 | **插件级串行排队**（`1.1.0`）：支持连点多个会话依次排队、点击取消排队，且**关闭设置页后队列在后台继续跑完** |
+| **会话管理闭环** | 缺少忽略按钮；对话内写完记忆后仍显示待整理 | 全量待整理会话支持 **忽略 / 撤销忽略**（零 token）；对话内调 `memory_update` 写工作区后自动标为 **对话内已整理** |
+| **Windows 与 DSH V4 兼容** | Windows 下 `DSH_HOME`/`HOME` 为空时目录退化到 `process.cwd()`；消息 `source` 为旧版 V3 格式 | 使用 `os.homedir()` 正确定位 `~/.dsh/memory`；界面显示真实绝对日志路径；兼容 DSH Session Format V4（`plugin:dsh-memory`） |
+| **容错与防御韧性** | 模型 JSON 写坏直接失败；外部删文件/坏回执/坏配置会拖垮页面 | `MALFORMED_RESPONSE` 自动重试 1 次；`ENOENT` 优雅提示；单条坏回执跳过不拖垮列表；坏 `settings.yml` 安全回退默认配置 |
 
-## [1.1.0] - 2026-12-06
+---
 
-### Added
-- **Plugin-scoped serial consolidation queue**:
-  - Added `ConsolidationQueue` (`src/client/consolidation-queue.ts`) instantiated at browser plugin scope (`src/client/index.ts`) so closing the Settings panel does not interrupt queued consolidation runs.
-  - Removed global button lockout on the Sessions tab: users can click multiple sessions consecutively to queue them, click a queued button (`排队中 #N（点击取消）`) to dequeue, or clear pending items when queued.
+## 二、版本详细变更记录
 
-## [1.0.0] - 2026-12-06
+### [1.2.1] - 2026-12-07（防御性加固）
 
-### Changed
-- Reset package version line to `1.0.0` to cleanly separate `@sillht/dsh-memory` from upstream `0.1.x`.
+> 关联单据：[Issue #2](https://github.com/sillht/dsh-memory/issues/2) · [PR #3](https://github.com/sillht/dsh-memory/pull/3)
 
-### Fixed
-- Resolved `defaultMemoryRoot()` via `os.homedir()` instead of falling back to `process.cwd()` on Windows when `DSH_HOME`/`HOME` are unset (`06a593a`).
-- Exposed real absolute `debugLogPath` (via `debug.pathFor()`) and resolved `debugLocation` in Settings UI instead of displaying unexpanded `$DSH_HOME` templates (`06a593a`).
-- Added 1x automatic retry in `SessionConsolidationRunner` for malformed tool JSON `provider-failed` (`MALFORMED_RESPONSE`) errors, plus JSON hygiene guidance in worker rules (`42d0e8c`).
-- Fixed `WorkerSessionPlanReplay` to accept DSH format v4 `{ kind: 'plugin:dsh-memory' }` evidence sources while remaining compatible with legacy format (`42d0e8c`).
+- **为什么要改**：排查发现当外部脚本或异常操作误删会话日志、写坏单条回执或配置时，插件会直接抛裸系统错误，甚至导致整个「会话整理」列表打不开。
+- **具体改动**：
+  1. **源会话 `ENOENT` 优雅降级**（`src/session-consolidator.ts`）：在 `prepare()` 调用 `persistence.inspect(sessionId)` 时捕获 `ENOENT`，转为结构化的 `SessionConsolidationError('not-found')`，给出清晰提示而不报裸 `internal` 错，也不阻塞排队队列后续任务。
+  2. **单条损坏回执隔离**（`src/consolidation-receipt.ts`）：扫描 `reviews/*.md`（`listAll()` / `listCommittingBySourceSession()`）时逐条 `try/catch`；遇到损坏文件仅记录 `warn` 日志并跳过，保证其余有效会话正常展示。
+  3. **损坏 `settings.yml` 安全回退**（`src/consolidation-settings.ts`、`src/index.ts`）：Host 运行态注入 `ctx.logger.warn`，当配置文件被外部写坏时记警告并安全回退到默认配置，避免设置页与整理功能瘫痪。
+- **测试覆盖**：新增 3 项回归测试（`tests/session-consolidator.spec.ts`、`tests/consolidation-receipt.spec.ts`、`tests/consolidation-settings.spec.ts`），总计 21 个测试文件 / 144 条测试全绿。
+
+---
+
+### [1.2.0] - 2026-12-06（默认隐形整理）
+
+> 关联提交：`fe4ff5e`、`3cbfa96`（merge `044ce8e`）
+
+- **为什么要改**：原版每次整理都会把 worker 对话落盘成正式会话并建一个 `Memory Consolidation` 工作区，导致侧栏凭空冒出未命名会话、污染 `workspace.json`，还可能被通知/侧栏插件误联动。
+- **具体改动**：
+  1. **新增 `persistWorkerSessions` 配置与设置页开关**（`src/consolidation-settings.ts`、`src/protocol.ts`、`src/client/MemorySection.tsx`、`src/client/locales.ts`）：
+     - 默认值为 **`false`（隐形整理）**，`settings.yml` 升级至 `format: 3` 并向后兼容读取 `format: 1 / 2`。
+     - 设置页「记录详细调试日志」下方新增「保留整理审计会话」勾选框（默认关闭），需要看整理对话原文时可随时开启。
+  2. **源头不落盘、不建工作区**（`src/consolidation-workspace.ts`、`src/consolidation-worker.ts`）：
+     - 关闭审计模式时，不再调用 `registry.create(..., 'Memory Consolidation')`，跳过 `sessions.flush()` 和 `attachSession()`，内存跑完直接 `handle.dispose()`。
+  3. **确定性精确扫尾**（新增 `src/consolidation-cleanup.ts`）：
+     - 在 `handle.dispose()` 完成后，严格校验 ID 正则（仅认 `session-memory-review-<64位hex>-attempt-<N>`），精准清除宿主内部可能顺手生成的 `compaction-spine/shadow/<id>`、`storages/session_projcache/sessions/<id>.json` 及对应会话目录。绝不做全树差集，**0% 误删用户正常聊天会话风险**。
+  4. **`committing` 崩溃恢复兜底**（`src/consolidation-runner.ts`）：
+     - 若极端崩溃留下 `committing` 回执：先检查工作区是否已到达 `plannedAfterRevision`（已落盘则直接收敛为 `committed`）；否则隐形模式下重放找不到会话时自动降级重跑，绝不卡死在 `pending-recovery`。
+- **测试覆盖**：新增 `tests/consolidation-cleanup.spec.ts` 及 worker/workspace/runner/settings 回归测试。
+
+---
+
+### [1.1.0] - 2026-12-06（插件级串行排队）
+
+> 关联提交：`b1df487`、`1b992ed`（merge `66f7873`）
+
+- **为什么要改**：原版前端用单值 `consolidatingSessionId` 锁死整张会话表，点完一条必须干等 20～70 秒才能点下一条；且若把队列写在 React 组件内，关闭设置页卸载组件会中断后续队列。
+- **具体改动**：
+  1. **前端插件级串行队列**（新增 `src/client/consolidation-queue.ts`，接入 `src/client/index.ts`）：
+     - 在浏览器插件 `apply()` 生命周期内创建共享 `ConsolidationQueue` 实例（生命周期跟随整个桌面端窗口，而非设置页弹窗）。
+     - 支持严格串行执行（避免同工作区记忆并发写冲突）、自动去重、单条取消排队（`dequeue`）、一键清空等待项（`clearQueued`）、单条报错不阻塞后续任务。
+     - **关闭设置页回去聊天时，队列在后台继续按序跑完**；重新打开设置页自动同步实时进度与每条会话的独立结果。
+  2. **极简界面交互**（`src/client/MemorySection.tsx`、`src/client/locales.ts`）：
+     - 取消全表按钮禁用，可连续点击多个会话入队；排队中的按钮原地变为「排队中 #N（点击取消）」；仅当队列有等待项时，头部按需出现「清空排队 (N)」，平时零新增视觉噪音。
+- **测试覆盖**：在 `tests/client.spec.ts` 新增 3 组队列串行、卸载续跑、多挂载共享实例单测。
+
+---
+
+### [1.0.0] - 2026-12-06（版本线重开 + 路径/重试/V4 回放修复）
+
+> 关联提交：`06a593a`、`42d0e8c`、`a80c91a`（merge `73df191`）
+
+- **版本号重开**：从 `0.1.5` 重开为 **`1.0.0`**，与上游 `hr98w/dsh-memory` 的 `0.1.x` 路线清晰切割，同时保持 semver 平滑升级。
+- **具体修复**：
+  1. **修复 Windows 记忆根目录写错位置**（`src/memory-store.ts`）：
+     - 根因：原版 `defaultMemoryRoot()` 使用 `process.env.HOME ?? process.cwd()`，Windows Electron 下 `DSH_HOME`/`HOME` 为空时跌落到 `process.cwd()`（即 `profiles\desktop`），导致数据写进第二层 `.dsh`。
+     - 修复：改用 `node:os` 的 `homedir()`，与 DSH 官方路径规则对齐，绝不回退到 `process.cwd()`。
+  2. **修复调试日志路径未展开 `$DSH_HOME`**（`src/protocol.ts`、`src/index.ts`、`src/client/MemorySection.tsx`、`src/client/locales.ts`）：
+     - 接入原本闲置的 `debug.pathFor(...)`，在整理回执响应中返回真实绝对路径 `debugLogPath`；设置页调试目录提示也改为展示真实目录路径。
+  3. **模型写坏工具 JSON 自动重试 1 次**（`src/consolidation-runner.ts`、`src/consolidation-worker.ts`）：
+     - 针对 `MALFORMED_RESPONSE` / JSON 解析错误引起的 `provider-failed` 自动静默重试 1 次并保留完整 attempt 历史（其他网络/限流类错误不重试）；在 worker 规则中补充中文引号与 JSON 闭合提示。
+  4. **修复 DSH V4 回放兼容遗漏**（`src/consolidation-replay.ts`）：
+     - 兼容新格式 `{ kind: 'plugin:dsh-memory' }` 与旧格式 `{ kind: 'plugin', plugin: 'dsh-memory' }`。
+
+---
+
+### [0.1.5-fork] - 2026-12-05 ~ 2026-12-06（第一阶段二次优化基线）
+
+> 关联单据：[PR #1](https://github.com/sillht/dsh-memory/pull/1) · 提交 `2506dbb`、`b03d68a`、`261bf7a`、`ebb51cc`、`a37fe99`、`dc9a48f`、`c1c2ee5`、`15fc6d8`
+
+- **包名与环境基线**：包名调整为 `@sillht/dsh-memory`（`c1c2ee5`）；修复 17 项 Windows 路径测试兼容问题（`2506dbb`）。
+- **双层解耦中文提示词 & 模板净化**（`b03d68a`）：
+  - 重构在线 `MEMORY_RULES`（`src/index.ts`）与离线 `WORKER_RULES`（`src/consolidation-worker.ts`），拆分为“底层协议”与“用户偏好”两层；
+  - 删除 `GLOBAL.md` 默认模板里易诱导越权写入的 `## General Tips`（`src/memory-store.ts`）；
+  - 升级 `CONSOLIDATOR_VERSION` 至 `m3-workspace-only-zh-v6`（`src/session-consolidator.ts`）。
+- **三层物理锁死“离线整理不改全局记忆”**（`261bf7a`）：
+  - 从提示词、工具 Schema（`src/consolidation-worker.ts`）和 Host 校验器（`src/consolidation-proposal.ts`）三层禁止 `replace-global`，仅保留历史回执只读兼容（技术债见 [Issue #5](https://github.com/sillht/dsh-memory/issues/5)）。
+- **证据投影增强与上限放宽**（`ebb51cc`）：
+  - 失败工具保留脱敏并截断至末尾 300 字的 `errorSummary`（含 `Error` 实例兼容），方便提炼踩坑经验；
+  - 超长纯文本（>6 KiB）自动折叠为头尾各 2 KiB + 省略标记；
+  - 默认 `maxInputBytes` 放宽至 256 KiB，`timeoutMs` 放宽至 180 秒。
+- **交互闭环：忽略 / 撤销忽略 + 对话内已整理联动**（`a37fe99`、`dc9a48f`）：
+  - 新增 `skipped` / `in-chat-committed` 两种终态回执与 `sessions/skip`、`sessions/unskip` RPC；
+  - 聊天中调 `memory_update` 写工作区后自动标记并在会话结束时晋升为“对话内已整理”；
+  - 全量待整理会话均提供「忽略 / 撤销忽略」按钮，零模型调用、不删原始聊天。
+- **DSH Session Format V4 兼容修复**（`15fc6d8`）：
+  - 将整理 worker 注入消息的 `source` 从 V3 格式升级为 V4 规范 `{ kind: 'plugin:dsh-memory' }`，修复 DSH 0.2.x 写盘拒收报错。
