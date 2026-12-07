@@ -10,12 +10,13 @@ Agent step                         Web Browser
     │ Prompt context / memory_update    │ Connection RPC /memory
     ▼                                   ▼
 ┌──────────────────────────────────────────────────┐
-│ Host Cordis plugin: @hr98w/dsh-memory            │
+│ Host Cordis plugin: @sillht/dsh-memory           │
 │                                                  │
 │ Prompt + Tool ────────────────► MemoryStore      │
 │ Session catalog ──────────────► SessionPersistence│
 │ Consolidation runner ─► worker Agent             │
-│          │              └─► dedicated Workspace  │
+│          │              ├─► stealth cleanup      │
+│          │              └─► optional audit WS    │
 │          ├─► receipts/debug                      │
 │          └─► MemoryStore CAS                     │
 └───────────────────────┬──────────────────────────┘
@@ -33,19 +34,21 @@ Agent step                         Web Browser
 | `src/memory-store.ts` | Markdown Provider；格式校验、revision、CAS、scope lock、原子发布和索引重建 |
 | `src/memory-observation.ts` | 将每次动态 context 的 Host-only revision 绑定到 live Agent，并为模型写入提供 CAS 前置条件 |
 | `src/protocol.ts` | Host/Browser 共用的 wire 类型和双侧运行时解析 |
-| `src/client/index.ts` | Browser Cordis entry；注册中英文字典与 `settings.section`，并封装 `/memory` Client |
-| `src/session-catalog.ts` | 基于 SessionPersistence snapshot、live Agent registry 与可选 DSH 归档状态的只读资格投影 |
+| `src/client/index.ts` | Browser Cordis entry；注册中英文字典、插件级 `ConsolidationQueue` 与 `settings.section`，并封装 `/memory` Client |
+| `src/client/consolidation-queue.ts` | 插件级客户端串行整理队列；支持点击排队、去重、取消/清空排队，关闭设置页不中断执行 |
+| `src/session-catalog.ts` | 基于 SessionPersistence snapshot、live Agent registry 与可选 DSH 归档状态的只读资格投影，以及 `in-chat-committed` 标记提升 |
 | `src/session-persistence-adapter.ts` | 统一新旧 DSH persistence API；新版使用只读 handle 读取完整逻辑事件并释放资源 |
 | `src/consolidation-identity.ts` | review 与内部 worker Session 的稳定身份格式 |
 | `src/session-consolidator.ts` | M3 Host 核心；冻结稳定 Session 逻辑事件与目标 Workspace generation |
-| `src/consolidation-proposal.ts` | M3 proposal 的封闭解析、evidence 校验、规范化与 Global/Workspace preview |
-| `src/consolidation-worker.ts` | M3 多轮 worker；隔离模型路由、Prompt、runtime context 和工具能力，并保留可回放 Session |
-| `src/consolidation-workspace.ts` | 为内部 worker 准备专属 cwd，并在可用时创建或复用 DSH Workspace、挂接审计 Session |
-| `src/consolidation-settings.ts` | 插件整理模型与 Debug 开关的 CAS 配置，以及 DSH 活跃文本模型目录投影 |
-| `src/consolidation-debug.ts` | 设置开启时写入每次 attempt 的脱敏、append-only JSONL 运维诊断 |
-| `src/consolidation-receipt.ts` | M3 receipt 与事务核心；review lock、durable intent、Global/Workspace CAS 和 crash-window 收敛 |
-| `src/consolidation-replay.ts` | 从持久化 worker Session 的逻辑事件重建并重新校验 proposal plan |
-| `src/consolidation-runner.ts` | M3 手动整理编排；串联 prepare、多轮 worker、失败 receipt、replay 与 commit |
+| `src/consolidation-proposal.ts` | M3 proposal 的封闭解析、evidence 校验、规范化与来源 Workspace preview（离线整理仅允许 Workspace `put/delete`/`no-change`；历史 `replace-global` 仅保留只读回放兼容） |
+| `src/consolidation-worker.ts` | M3 多轮 worker；隔离模型路由、Prompt、runtime context 和工具能力，支持默认无痕模式（不 flush、dispose 后自动清理残留）或可选审计模式 |
+| `src/consolidation-cleanup.ts` | 无痕模式清理器；严格校验 worker session id 格式后精准删除 DSH 内部 shadow/projcache/sessions 残留 |
+| `src/consolidation-workspace.ts` | 为内部 worker 准备专属 cwd；仅在开启 `persistWorkerSessions` 时创建或复用 `Memory Consolidation` Workspace 并挂接审计 Session |
+| `src/consolidation-settings.ts` | 插件整理模型、Debug 开关与 `persistWorkerSessions`（`format: 3`，向后兼容 1/2，文件损坏时安全降级）的 CAS 配置，以及 DSH 活跃文本模型目录投影 |
+| `src/consolidation-debug.ts` | 设置开启时写入每次 attempt 的脱敏、append-only JSONL 运维诊断，并对外暴露解析后的真实绝对路径 |
+| `src/consolidation-receipt.ts` | M3 receipt 与事务核心；review lock、durable intent、Workspace CAS、crash-window 收敛，以及损坏 receipt 文件隔离 |
+| `src/consolidation-replay.ts` | 从持久化 worker Session 的逻辑事件重建并重新校验 proposal plan（兼容 DSH v4 与旧版 plugin source 格式） |
+| `src/consolidation-runner.ts` | M3 手动整理编排；串联 prepare、多轮 worker、`MALFORMED_RESPONSE` 自动重试 1 次、失败 receipt、replay/无痕恢复、skip/unskip 与 commit |
 | `src/client/MemorySection.tsx` | 响应式全局记忆、工作区记忆、会话整理与设置界面；内部 revision 不直接展示 |
 | `src/client/locales.ts` | Memory 设置页完整的 `zh` / `en` 文案字典 |
 | `cordis.patch.yml` | Bundle patch；插入 `dsh-memory` row，并为标准 Web Connection 补充 HTTP 路由注册依赖 |
@@ -124,7 +127,7 @@ Memory Settings
   -> component renders or reports error
 ```
 
-当前 endpoints 是 `status`、`global/read`、`global/replace`、`workspaces/list`、`workspace/read`、`workspace/commit`、`sessions/list`、`sessions/consolidate`、`models/read` 和 `models/select`。Host 从合法 Workspace 目录派生稳定 opaque id，Browser 只用该 id 选择详情或提交变更；所有 Workspace wire value 均不暴露 cwd、内部 key 或绝对路径。
+当前 endpoints 是 `status`、`global/read`、`global/replace`、`workspaces/list`、`workspace/read`、`workspace/commit`、`sessions/list`、`sessions/consolidate`、`sessions/skip`、`sessions/unskip`、`models/read` 和 `models/select`。Host 从合法 Workspace 目录派生稳定 opaque id，Browser 只用该 id 选择详情或提交变更；所有 Workspace wire value 均不暴露 cwd、内部 key 或绝对路径。未显式设置 `DSH_HOME` 时，`defaultMemoryRoot()` 统一按 `os.homedir()` 解析（兼容 Windows Desktop 与 Web），避免落入 `process.cwd()`。
 
 下文的 `listSnapshots()` / `inspect()` 是插件内部 persistence 接口。Host 组装时通过 `adaptSessionPersistence()` 适配：新版 DSH 使用 `list({ signal })` 与 `open(id, 'read', { signal })` → `read(0, undefined, { signal })`，在 `finally` 中关闭 handle；旧版直接使用原接口。会话列表、整理输入与 worker 恢复共用这一边界，不获取写权限、不截断历史、不扫描文件，保留 snapshot revision 和前后稳定性检查。详见 [Session persistence 兼容决策](decisions/implemented/bug-fix/2026-09-10-session-persistence-handles.md)。
 
@@ -132,21 +135,21 @@ Workspace 编辑先保留在 Browser 草稿中。保存时 Browser 根据已读�
 
 Session 列表连续调用两次 `SessionPersistence.listSnapshots()`，以 source-qualified revision 判断观察期间是否稳定，再通过 live Agent registry 否决正在运行的 Session，并使用 `MemoryStore` 的 cwd 规则投影 opaque Workspace id 与显示名。内部 `session-memory-review-…-attempt-…` worker id、cwd 属于 `$DSH_HOME/memory/consolidator-workspace` 的全部 Session，以及可选 `WorkspaceRegistry` 标记的归档 Session 都在分类前排除，因此不会进入 Browser 分组或成为整理来源；`SessionConsolidator.prepare()` 在完整历史读取前重复执行内部 cwd 与归档拒绝，稳定重观察后和 commit barrier 前再次检查归档状态，防止绕过列表直接调用 endpoint。DSH 归档只隐藏 Session，不删除其持久化文件；没有 `WorkspaceRegistry` 的 Headless 组合继续使用原有的持久化与 live 判断。标题来自 DSH 日志中的最新 `session/title` 事件：live Session 读取 `sessionProjections.snapshot()`，cold Session 读取 identity-checked `sessionProjectionCache.cachedSnapshot()`；缓存缺失或异常时降级为无标题。列表不扫描 JSONL、不读取完整事件，也不调用模型；它附带最新 receipt 的浏览器安全摘要，并区分该 receipt 是否属于当前 source revision。Browser 将当前 revision 上的 `committed` 或 `no-change` 投影为“已整理”并禁用整理按钮；失败 receipt 或新增对话后的旧 receipt 仍允许显式重试。Browser 按 opaque Workspace id 分组，保留无 cwd 或不可解析条目的“未归属”分组，不按可能重名的显示名合并。若相关 Host 服务不存在，`sessions/list` 返回显式 unavailable 状态，Headless 组合仍可加载。
 
-`sessions/consolidate` 只接受 Session id，并同步等待一次显式 attempt。Host 在明确注入 `sessionPersistence`、`agents`、`sessions`、`systemPrompt`、`tools` 和 `llm` 的可选 child fiber 中组装 consolidator、受限 worker、receipt store、replay 与 runner；服务缺失时 endpoint 明确不可用，不影响其他 Consumers。响应仅返回终态、恢复标记、review id、attempt 和变化数量，不暴露模型路由、cwd、Workspace key 或 revision。Browser 双重解析响应，完成后刷新列表，因此同 revision 的终态 receipt 和后续新增对话形成的新 revision 都能被识别。
+`sessions/consolidate` 只接受 Session id，并同步等待一次显式 attempt。Browser 侧由插件级 `ConsolidationQueue` 统一串行调度：用户可连续点击多个会话加入队列、点击取消排队或清空排队，且关闭 Settings 面板后队列在后台继续执行，不再锁死整张会话表。`sessions/skip` 与 `sessions/unskip` 用于零模型调用地忽略/撤销忽略当前 `sourceRevision` 的会话。Host 在明确注入 `sessionPersistence`、`agents`、`sessions`、`systemPrompt`、`tools` 和 `llm` 的可选 child fiber 中组装 consolidator、受限 worker、receipt store、replay 与 runner；服务缺失时 endpoint 明确不可用，不影响其他 Consumers。响应仅返回终态、恢复标记、review id、attempt、变化数量与解析后的 `debugLogPath`，不暴露模型路由、cwd、Workspace key 或 revision。Browser 双重解析响应，完成后刷新列表，因此同 revision 的终态 receipt 和后续新增对话形成的新 revision 都能被识别。
 
-worker 监听自身 scope 的 `agent/error`：Agent loop 收敛到 idle 后若捕获到错误，才归类为 Provider 失败；创建、flush、dispose 和其他未知异常归类为内部错误。用户开启 Debug 后，新 attempt 会把阶段、route、计数和脱敏错误链追加到 `$DSH_HOME/memory/debug/<review-id>/attempt-<n>.jsonl`；默认关闭。日志不复制 evidence、memory/proposal 正文，写日志失败只产生 Host warning，不改变 receipt 结果。
+worker 监听自身 scope 的 `agent/error`：Agent loop 收敛到 idle 后若捕获到错误，才归类为 Provider 失败；创建、flush、dispose 和其他未知异常归类为内部错误。遇到 `MALFORMED_RESPONSE` 或工具参数 JSON 解析错误导致的 `provider-failed` 时，runner 自动重试 1 次。用户开启 Debug 后，新 attempt 会把阶段、route、计数和脱敏错误链追加到 `<memoryRoot>/debug/<review-id>/attempt-<n>.jsonl`（界面展示 Host 解析后的真实绝对路径）；默认关闭。日志不复制 evidence、memory/proposal 正文，写日志失败只产生 Host warning，不改变 receipt 结果。
 
-`models/read` 从可选 `llm` 服务的 `listProviders()` 与 `listModels()` 投影当前活跃且支持文本输入的模型。`models/select` 重新验证 route 仍在活跃目录中，再以 revision CAS 原子保存 `$DSH_HOME/memory/settings.yml` 并更新后续 attempt 使用的 worker route。Browser 不读取配置文件、Provider 凭据或环境变量。
+`models/read` 从可选 `llm` 服务的 `listProviders()` 与 `listModels()` 投影当前活跃且支持文本输入的模型。`models/select` 重新验证 route 仍在活跃目录中，再以 revision CAS 原子保存 `$DSH_HOME/memory/settings.yml`（`format: 3`，含整理模型、Debug 开关与 `persistWorkerSessions`）并更新后续 attempt 使用的 worker route；若 `settings.yml` 损坏则记录 warning 并安全降级为默认配置。Browser 不读取配置文件、Provider 凭据或环境变量。
 
-M3 的第一条 Host 边界由 `SessionConsolidator.prepare()` 实现：先取得唯一 snapshot 并排除 live/无 cwd Session，再通过 `SessionPersistence.inspect()` 读取完整逻辑事件，同时读取 Global 与当前 Workspace generation，最后重新观察 snapshot 与 live registry。只有 source metadata/revision 未变化时才返回克隆事件、确定性 turn evidence、Global content/revision、Workspace records/revision、consolidator version 与 review id。`src/consolidation-evidence.ts` 使用 DSH `foldSurface()` 保留当前消息 surface；每轮只投影真实 user 文本、compaction replacement summary、最后一条非空 assistant 文本和工具名称/状态，排除普通插件 context、request 元数据、chunks、生命周期事件及工具参数/结果正文。该阶段不调用模型、不写 receipt，也不修改记忆；后续提交仍必须再次检查 source 并通过 `MemoryStore` CAS 检查两个 target。
+M3 的第一条 Host 边界由 `SessionConsolidator.prepare()` 实现：先取得唯一 snapshot 并排除 live/无 cwd Session，再通过 `SessionPersistence.inspect()` 读取完整逻辑事件（若底层文件在检查期间被删除导致 `ENOENT`，转为结构化 `not-found` 错误而非未捕获异常），同时读取 Global 与当前 Workspace generation，最后重新观察 snapshot 与 live registry。只有 source metadata/revision 未变化时才返回克隆事件、确定性 turn evidence、Global content/revision、Workspace records/revision、consolidator version 与 review id。`src/consolidation-evidence.ts` 使用 DSH `foldSurface()` 保留当前消息 surface；每轮只投影真实 user 文本、compaction replacement summary、最后一条非空 assistant 文本和工具名称/状态（失败工具保留脱敏后的末尾 ≤300 字符摘要），排除普通插件 context、request 元数据、chunks、生命周期事件及工具参数/结果正文。该阶段不调用模型、不写 receipt，也不修改记忆；后续提交仍必须再次检查 source 并通过 `MemoryStore` CAS 检查目标 Workspace。
 
-第二条 Host 边界由 `SessionConsolidator.planProposal()` 实现。它把 worker 输出视为不可信值，拒绝未知字段、非法 record、空或越界 evidence、重复 Global 替换、同名多次变化和不存在的删除目标；合法变化规范化为 `replace-global` 后接按名称排序的 delete-then-put batch。随后调用 `MemoryStore` 共享 preview 算法计算 Global 与 Workspace 的 planned revision；两个作用域都无语义变化时收敛为 `no-change`。该阶段仍不写 receipt 或 memory。
+第二条 Host 边界由 `SessionConsolidator.planProposal()` 实现。它把 worker 输出视为不可信值，拒绝未知字段、离线 `replace-global`、非法 record、空或越界 evidence、同名多次变化和不存在的删除目标；合法变化规范化为按名称排序的 Workspace delete-then-put batch（历史 `replace-global` 仅保留只读回放兼容）。随后调用 `MemoryStore` 共享 preview 算法计算 Workspace 的 planned revision；无语义变化时收敛为 `no-change`。该阶段仍不写 receipt 或 memory。
 
-第三条边界由 `SessionConsolidationWorker.run()` 实现。每次 attempt 创建独立 Agent/Session，并使用 `$DSH_HOME/memory/consolidator-workspace` 作为专属 cwd，使审计 Session 的物理日志不再进入 source 项目的 Session 目录。在 Web Host 提供 Workspace Registry 时，插件创建或复用题为 `Memory Consolidation` 的 DSH Workspace，并在成功 flush 后把 worker Session 挂接进去；没有该可选服务时仍保持物理隔离。该运行归属不改变 target Workspace，后者始终来自冻结的 source scope。`suppressRuntimeContext()` 阻止专属 cwd 派生的动态上下文进入模型。worker 使用设置页保存的 provider/model；仅在设置文件不存在时使用 Bundle 配置的默认 route。单次请求期望输出预算默认 8192，Host 通过 DSH `llm.resolveModelInfo()` 取它与 adapter-owned `defaultMaxTokens` 的较小值。worker 拒绝全部继承工具，只注册 scoped `memory_review_propose`；工具支持 Global `replace-global`、Workspace `put/delete` 与 `no-change`。`final=false` 可校验草稿并继续下一步，只有校验通过的 `final=true` 才结束。冻结的 turn evidence、Global 正文与 Workspace records 作为 user-role 消息注入；完整 source events 保持 Host-only。所有 proposal 调用和 Host 结果都进入 worker Session。动态输入默认最多 128 KiB，整个多轮 attempt 仍受 timeout 约束。结束、失败或取消时要求 flush 确认存在持久化 Consumer，再挂接 DSH Workspace 并 dispose live Agent。
+第三条边界由 `SessionConsolidationWorker.run()` 实现。每次 attempt 创建独立 Agent/Session，并使用 `$DSH_HOME/memory/consolidator-workspace` 作为专属 cwd。默认以**无痕模式（`persistWorkerSessions: false`）**运行：不调用 `sessions.flush()`、不创建 `Memory Consolidation` 工作区，并在 `handle.dispose()` 后通过 `src/consolidation-cleanup.ts` 严格按正则匹配精准清理 DSH 内部产生的 `compaction-spine/shadow/`、`session_projcache/sessions/` 与 `sessions/*/` 残留。仅当用户在设置页主动开启「保留整理审计会话」（`persistWorkerSessions: true`）时，才在 flush 成功后创建或复用 `Memory Consolidation` Workspace 并挂接审计 Session。该运行归属不改变 target Workspace，后者始终来自冻结的 source scope。`suppressRuntimeContext()` 阻止专属 cwd 派生的动态上下文进入模型。worker 使用设置页保存的 provider/model；仅在设置文件不存在时使用 Bundle 配置的默认 route。单次请求期望输出预算默认 8192，Host 通过 DSH `llm.resolveModelInfo()` 取它与 adapter-owned `defaultMaxTokens` 的较小值。worker 拒绝全部继承工具，只注册 scoped `memory_review_propose`；工具仅支持来源 Workspace `put/delete` 与 `no-change`（Global 只在对话内由 `memory_update` 显式修改）。`final=false` 可校验草稿并继续下一步，只有校验通过的 `final=true` 才结束。冻结的 turn evidence、Global 正文（只读参考）与 Workspace records 作为 user-role 消息注入；完整 source events 保持 Host-only。动态输入默认最多 256 KiB（`262144` bytes），整个多轮 attempt 受 `180_000` ms timeout 约束。
 
-当前 Global/Workspace 整理链路已通过真实 Web 使用验证，非法 proposal 失败链路也已验证；自动组装回放测试仍待补。完整状态机与数据契约见 [session-consolidation.md](session-consolidation.md)。
+当前整理链路已通过真实 Web / Desktop 使用验证，完整状态机与数据契约见 [session-consolidation.md](session-consolidation.md)。
 
-`ConsolidationCommitCoordinator` 实现提交屏障：在同一 review lock 内二次确认 source、比较 frozen Global 与 Workspace revision，先原子写入不含记忆正文的 `committing` receipt，再通过 `MemoryStore` 对发生变化的作用域执行 CAS。恢复时从 worker Session 重建完整 plan，并把两个作用域分别与 before/planned revision 比较；全部达到 planned 后补写 `committed`，任一出现第三方 revision 则收敛为 `target-conflict`。`committed` 与 `no-change` 终态直接幂等返回。
+`ConsolidationCommitCoordinator` 实现提交屏障：在同一 review lock 内二次确认 source、比较 frozen Workspace revision，先原子写入不含记忆正文的 `committing` receipt，再通过 `MemoryStore` 执行 CAS。恢复时若开启了审计持久化则从 worker Session 重建完整 plan；无痕模式下若临时 worker Session 不存在，则先检查目标 Workspace 是否已达到 `plannedAfterRevision`（已达到则收敛为 `committed`），否则将该陈旧 receipt 标记为 `internal-error` 并允许安全重跑。`committed`、`no-change` 与 `skipped` 终态直接幂等返回；损坏的 `reviews/*.md` 在列表与恢复扫描时会被隔离并记录 warning，不阻断其他会话。
 
 `SessionConsolidationRunner` 在 review lock 内检查既有终态、计算 attempt、执行一个可多轮交互的 worker，并把最终 proposal 交给提交屏障。严格空事件 Session 直接形成 `no-change`，不创建 worker。取消、source changed、非法 proposal、Provider 失败和内部编排错误形成带 attempt 分类的终态 receipt；失败只能由下一次显式调用重试。并发触发同一 review 时，后进入者读取先完成的终态，不会再次调用模型。
 

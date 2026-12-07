@@ -19,7 +19,12 @@
 - DSH 活跃文本模型目录联动、整理设置 CAS 配置与 Settings UI；
 - 用户按需开启的本地脱敏 JSONL debug 日志；
 - Host、Browser、协议和 Store 的基础测试；
-- 本地 Bundle 安装、Web boot、Client bundle 与代表性 RPC 冒烟。
+- 本地 Bundle 安装、Web boot、Client bundle 与代表性 RPC 冒烟；
+- **Fork 增强（`@sillht/dsh-memory` v1.0.0 ~ v1.2.1）**：
+  - `v1.0.0`：Windows 默认记忆路径修复（`os.homedir()`）、真实绝对 Debug 路径展示、`MALFORMED_RESPONSE` 自动重试 1 次、DSH v4 replay 兼容；
+  - `v1.1.0`：插件级点击排队串行整理队列（支持取消/清空排队，关闭设置页后台继续执行）；
+  - `v1.2.0`：默认无痕整理（不落盘临时会话、不创建 `Memory Consolidation` 工作区、精准清理 shadow/projcache 残留、无痕 `committing` 恢复降级与可选审计开关）；
+  - `v1.2.1`：缺失会话 `ENOENT` 结构化错误、损坏 receipt 隔离与损坏 `settings.yml` 安全降级（[Issue #2](https://github.com/sillht/dsh-memory/issues/2) / [PR #3](https://github.com/sillht/dsh-memory/pull/3)）。
 
 ## M1：Workspace 管理
 
@@ -88,3 +93,11 @@ LoCoMo 与 LongMemEval 的数据特点、初步适配流程、指标和实施顺
 - 远程执行环境的只读 memory mount。
 
 不要在 M1–M3 期间预先加入向量库、多 Provider、知识图谱、跨 Workspace recall、importance/tag 字段或策略自修改。
+
+## 后续追踪（GitHub Issues）
+
+当前 Fork 仓库的待办、技术债与观察项统一由 GitHub Issues 追踪，完整历史变更见 [CHANGELOG.md](../CHANGELOG.md)：
+
+- [Issue #4](https://github.com/sillht/dsh-memory/issues/4)（`enhancement`）：Phase 2 会话空闲自动整理（技术储备方案，按需启动）；
+- [Issue #5](https://github.com/sillht/dsh-memory/issues/5)（`tech-debt`）：TD-001 清理离线整理遗留的 `replace-global` 读取兼容代码；
+- [Issue #6](https://github.com/sillht/dsh-memory/issues/6)（`question`）：在 v1.2.1 上观察旧版偶发 UI 现象是否已彻底消失。

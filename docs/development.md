@@ -67,8 +67,8 @@ dsh web --no-open
 
 1. dump config 包含 `id: dsh-memory`，且 `connection` row 的 `inject` 同时包含 `webStartup` 与 `webServer`；
 2. Web boot 打印访问 URL，且没有 `startup failed`、`plugin tree failed to load` 或 missing-service 列表；
-3. `__DSH_BOOT__` 包含 `@hr98w/dsh-memory` Client；
-4. 启动页插件清单中的 `/plugins/@hr98w/dsh-memory/client.js?rev=...` 返回 Browser bundle，而不是 SPA fallback；
+3. `__DSH_BOOT__` 包含 `@sillht/dsh-memory` Client；
+4. 启动页插件清单中的 `/plugins/@sillht/dsh-memory/client.js?rev=...` 返回 Browser bundle，而不是 SPA fallback；
 5. Settings 导航出现 Memory，页面显示“已启用”和根目录，而不是 `transport failure ... HTTP 405`；
 6. Global 保存后 revision 变化，旧页面保存得到 conflict；
 7. Headless 不包含 `connection` 时仍能加载 Prompt 和 Tool。
@@ -81,14 +81,14 @@ dsh web --no-open
 4. 在“会话整理”左栏切换两个 Workspace，确认右侧只显示所选 Workspace 的 Session；同名 Workspace 不合并，无归属 Session 仍可从“未归属”查看；
 5. 确认已有 DSH 标题作为主标题显示，无标题 Session 显示本地化占位，Session id 仍作为次要信息；
 6. 选择“可以整理”的 Session 并触发整理；当前 revision 成功返回“已更新记忆”或“没有发现新的长期记忆”后，确认徽标变为“已整理”且按钮禁用；失败结果仍可重试，Session 新增对话后仍可再次整理；
-7. 开启 Debug 后若整理失败，复制页面显示的 `$DSH_HOME/memory/debug/<review-id>/attempt-<n>.jsonl` 路径，按 `stage` 从后往前查看错误的 `name`、`message`、`code`、`cause` 和 `stack`；
-8. 对长 Session，确认 debug 的 `sourceEventBytes`、`evidenceBytes` 和 `workerInputBytes` 明显反映筛选效果；超过 `maxInputBytes` 时显示 `evidence-too-large`，且不会创建 worker Agent；
-9. 确认 `provider-failed` 对应 `agent-error`，而装配、flush 或 dispose 问题显示为 `internal-error`；
+7. 开启 Debug 后若整理失败，复制页面显示的真实绝对 Debug 路径（`<memoryRoot>/debug/<review-id>/attempt-<n>.jsonl`），按 `stage` 从后往前查看错误的 `name`、`message`、`code`、`cause` 和 `stack`；
+8. 对长 Session，确认 debug 的 `sourceEventBytes`、`evidenceBytes` 和 `workerInputBytes` 明显反映筛选效果；超过 `maxInputBytes`（默认 256 KiB）时显示 `evidence-too-large`，且不会创建 worker Agent；
+9. 确认 `provider-failed` 对应 `agent-error`（其中 `MALFORMED_RESPONSE` / JSON 解析错误会自动重试 1 次），而装配、flush 或 dispose 问题显示为 `internal-error`；
 10. 确认 debug 文件没有 source event、memory/proposal 正文或 API key。
-11. 触发新的整理 attempt 后，确认 DSH 原生 Session 页创建或复用 `Memory Consolidation` Workspace，worker 出现在其中而不是 source Workspace 或“未分组”；其物理日志使用 `$DSH_HOME/memory/consolidator-workspace` 派生的 Session 目录。打开该 worker 确认历史可读，再返回 Memory 会话整理页面确认整个 `Memory Consolidation` Workspace 不显示，其中任意 Session 都不能通过直接 RPC 整理。既有 worker Session 不自动迁移。
+11. 默认无痕模式下触发整理，确认 DSH 侧边栏**不会**创建 `Memory Consolidation` Workspace，且 `$DSH_HOME/compaction-spine/shadow/` 与 `storages/session_projcache/sessions/` 下不残留对应 worker 目录；随后在设置页开启「保留整理审计会话」并保存，再触发整理，确认此时会创建或复用 `Memory Consolidation` Workspace 并挂接可回放的审计 Session，且该 Workspace 不会出现在 Memory 会话整理列表中。
 12. 选择一个 DSH 声明较低 `defaultMaxTokens` 的模型和一个较高或未知上限的模型分别整理；开启 Debug 时确认 `worker-model-budget-resolved` 的 `effectiveMaxTokens` 前者不超过模型上限，后者不超过插件的 8192 ceiling。
 13. 在 DSH 原生 Session 页面归档一个普通 Session，刷新 Memory 的“会话整理”，确认该 Session 完全消失；直接调用其 `sessions/consolidate` 也应在创建 worker 或调用模型前被拒绝。未归档 Session 仍正常显示。
-14. 选择一段同时包含跨项目偏好和当前项目事实的 Session，整理后分别检查“全局记忆”和“工作区记忆”及其 Markdown 文件；项目事实不应进入 Global，两个页面的结果应与 receipt 变化数一致。
+14. 在“会话整理”页面连续点击 2–3 个待整理会话，确认只禁用对应行并显示“排队中 #N（点击取消）”与顶部“清空排队 (N)”；点击某个排队项可单独取消；在整理进行中关闭设置面板再重新打开，确认队列仍在后台串行执行并正常完成。
 15. 如需确认多轮修正链路，开启 Debug 后使用会先产生非法 draft 的测试模型；确认同一 attempt 的 `proposalCalls` 增加、非法 draft 得到 rejected 结果，随后合法的 `final=true` proposal 才结束 worker。正常模型可以在一轮内直接完成，不强制产生多轮调用。
 16. 在“会话整理”中选择一个待整理会话，点击“忽略”，确认零模型调用即变为“已忽略”徽章且原聊天记录未被删除；再点击“撤销忽略”，确认立即恢复为可整理状态并重新展示“忽略”与“整理会话”按钮。
 17. 在 DSH 对话中让 Agent 调用 `memory_update`（`update_workspace`）写入工作区记忆，待会话结束后刷新“会话整理”，确认自动显示“对话内已整理”徽章并隐藏操作按钮；若随后继续在该会话中追问导致 `sourceRevision` 变化，确认重新恢复为可整理状态。
@@ -96,42 +96,22 @@ dsh web --no-open
 
 Host entry 受 Node ESM module cache 影响，修改后必须重启 Web。Client bundle 变更需要重建、重新安装并刷新页面。
 
-## 发布
+## 发布与分发
 
-`.github/workflows/ci.yml` 会在 pull request 和 `main` 更新时运行 `pnpm run check`。npm 发布由 `.github/workflows/publish.yml` 负责，只在推送与 `package.json#version` 完全一致的 `v*` tag 时触发；tag 所指提交还必须属于 `main`。
+### 本地 `.tgz` 打包分发（当前 Fork 默认方式）
 
-### 首次配置 Trusted Publishing
-
-在 npm 的 `@hr98w/dsh-memory` Package Settings → Trusted Publisher 中选择 GitHub Actions，并填写：
-
-- Organization or user：`hr98w`；
-- Repository：`dsh-memory`；
-- Workflow filename：`publish.yml`；
-- Allowed action：`npm publish`；
-- Environment：留空。
-
-工作流使用 OIDC 短期凭据，不需要配置 `NPM_TOKEN`。确认首次自动发布成功后，可在 npm Publishing access 中禁止传统 token 发布，并撤销不再使用的 automation token。
-
-### 发布新版本
-
-发布前更新 `package.json#version`，并在本地运行：
+`@sillht/dsh-memory` 当前采用 **Issue → 分支 → `pnpm run check` → PR (`Closes #N`) → Merge → 本地打包** 的流程：
 
 ```sh
-npm pack --dry-run
 pnpm run check
+pnpm pack
 ```
 
-检查 tarball 只包含 `package.json#files` 声明的构建产物、Bundle patch、公开文档和图片，且没有 `.env`、测试 fixture、Session 或实际 memory 数据。随后提交版本变化并创建完全匹配的 tag，例如：
+`pnpm pack` 会自动执行 `prepack`（即 `pnpm run check`），生成 `sillht-dsh-memory-<version>.tgz`。安装方式见根目录 [README.md](../README.md#安装本地打包的-tgz推荐)，安装后需完全重启 DSH Desktop / `dsh web`。
 
-```sh
-git add package.json
-git commit -m "chore: release v0.1.2"
-git tag v0.1.2
-git push origin main
-git push origin v0.1.2
-```
+### npm Trusted Publishing（上游可选参考）
 
-最后一次 push 会触发自动发布。`npm publish` 会执行仓库现有的 `prepack`，因此远端会再次运行 `pnpm run check`；npm Trusted Publishing 会自动为公开仓库中的公开包生成 provenance。
+`.github/workflows/ci.yml` 会在 pull request 和 `main` 更新时运行 `pnpm run check`。如果未来需要将本 Fork 发布到 npm，可参考 `.github/workflows/publish.yml` 配置 OIDC Trusted Publishing（需将包名与仓库归属对应为 `@sillht/dsh-memory` / `sillht/dsh-memory`），推送与 `package.json#version` 一致的 `v*` tag 即可触发。
 
 未被明确要求时，不执行 publish、push 或创建远程仓库。
 

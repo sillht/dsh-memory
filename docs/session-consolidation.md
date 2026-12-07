@@ -14,15 +14,15 @@
 | 计划 | 当前推荐方案，讨论确认后按切片实现 |
 | 待讨论 | 会显著影响安全、用户体验或数据格式，写代码前需要确认 |
 
-M3-A 至 M3-E 已实现：稳定输入、双作用域 proposal 校验、受限多轮 worker、手动 attempt 编排、失败 receipt、并发去重、Global/Workspace CAS、跨 source revision 的 pending recovery、`sessions/consolidate` RPC、Sessions UI、可选详细 debug 日志和整理模型选择。新版 Global/Workspace 整理已通过人工 Web 验证；自动组装回放和发布 GIF 尚未完成。
+M3-A 至 M3-E 及 Fork 增强（v1.0.0 ~ v1.2.1）均已实现：稳定输入、来源 Workspace proposal 校验、受限多轮 worker、点击排队串行整理、默认无痕模式与残留清理、畸形 JSON 自动重试 1 次、失败 receipt、并发去重、Workspace CAS、跨 source revision 的 pending recovery、`sessions/consolidate` / `skip` / `unskip` RPC、Sessions UI、真实路径 Debug 日志、整理模型选择以及缺失会话/损坏文件容错加固。
 
 ## 2. 目标与非目标
 
 ### 2.1 目标
 
-- 从一个持久化 Session 的完整逻辑事件中提取可复用的 Global 与当前 Workspace 记忆；
+- 从一个持久化 Session 的完整逻辑事件中提取可复用的来源 Workspace 记忆（Global 仅在对话内通过 `memory_update` 显式修改）；
 - 由模型判断语义，由 Host 决定 scope、校验 proposal、检查 revision 并提交；
-- 整理过程写入独立 worker Session，模型实际看到的输入和输出可以回放；
+- 默认以无痕模式运行（不留临时会话、不创建 `Memory Consolidation` 工作区、自动清理 shadow/缓存残留），并在开启审计开关时保留可回放的独立 worker Session；
 - 成功、无变化、取消、冲突、非法输出和 Provider 失败都有稳定 receipt；
 - 相同 source revision 与 consolidator version 的成功结果幂等，不重复调用模型；
 - 崩溃恢复不能导致重复模型调用、部分 Workspace 写入或无法解释的成功状态。
@@ -30,7 +30,7 @@ M3-A 至 M3-E 已实现：稳定输入、双作用域 proposal 校验、受限�
 ### 2.2 非目标
 
 - 不跨 Workspace 搜索、比较或提升记忆；
-- 不自动调度、批量整理或后台重试；
+- 不自动调度或无人值守后台批处理（支持 UI 手动点击排队串行整理）；
 - 不增加向量库、Provider 聚合、importance、tag 或知识图谱；
 - 不让 Browser、worker Agent 或 proposal 直接操作 memory root、cwd、Workspace key 或文件路径；
 - 不把历史 Session 当作第二份长期记忆，也不复制完整对话到 receipt。
@@ -43,8 +43,8 @@ M3-A 至 M3-E 已实现：稳定输入、双作用域 proposal 校验、受限�
 | source revision | `SessionPersistence.listSnapshots()` 返回的 source-qualified 不透明 revision |
 | target Workspace | 由 source Session 的权威 cwd 解析出的唯一 Workspace |
 | target revisions | 整理开始时读取到的 Global 与 Workspace revision |
-| worker Session | 只负责一次整理尝试的独立 DSH Session，保存模型可见输入和 proposal 过程 |
-| proposal | worker 提出的结构化 `replace-global | put | delete | no-change` 语义结果 |
+| worker Session | 只负责一次整理尝试的独立 DSH Session；默认无痕不落盘，开启审计开关后保存模型可见输入和 proposal 过程 |
+| proposal | worker 提出的结构化 `put | delete | no-change` 语义结果（历史 `replace-global` 仅保留只读回放兼容） |
 | review | 一个 source revision、consolidator version 和 target Workspace 的稳定逻辑整理单元 |
 | attempt | 同一 review 下的一次 worker 尝试；失败后只能由用户手动重试 |
 | receipt | `$DSH_HOME/memory/reviews/<review-id>.md` 下的 Host 权威审计记录 |
@@ -74,17 +74,18 @@ Browser: sessions/consolidate({ sessionId })
   -> 生成 review id，并取得 review lock
   -> 已有成功 receipt：直接返回，不调用模型
   -> 未完成 committing receipt：执行崩溃恢复，不调用模型
-  -> 创建新的 worker Session attempt
+  -> 创建新的 worker Session attempt（默认无痕模式）
   -> 将完整日志投影为紧凑 turn evidence
-  -> 注入整理规则、turn evidence、Global 正文和现有 Workspace records
-  -> worker 可多轮调用 memory_review_propose 校验草稿
+  -> 注入整理规则、turn evidence、Global 正文（只读参考）和现有 Workspace records
+  -> worker 可多轮调用 memory_review_propose 校验草稿（遇畸形 JSON 自动重试 1 次）
   -> 唯一通过校验的 final=true proposal 结束 attempt
-  -> Host 解析、校验并规范化 Global/Workspace proposal
+  -> dispose worker 并清理无痕残留（或审计模式下 flush 并挂接工作区）
+  -> Host 解析、校验并规范化 Workspace proposal
   -> no-change：写 terminal receipt，返回
   -> changes：计算预期 post revision
   -> 最后检查 source revision 与 live 状态
   -> 先写 committing receipt
-  -> MemoryStore 使用 frozen Global/Workspace revision 做 CAS commit
+  -> MemoryStore 使用 frozen Workspace revision 做 CAS commit
   -> 写 committed receipt
   -> Browser 刷新 Sessions 与 Workspace 页面
 ```
@@ -126,13 +127,16 @@ Global 与 target Workspace 都不在模型调用期间加锁。它们通过 fro
 
 ### 6.1 生命周期
 
-已实现：每个 attempt 创建一个新的 worker Agent/Session，身份从 review id 与 attempt number 派生。worker 完成、失败或取消后先 flush 持久化 Session，再 dispose live Agent handle，持久化 Session 保留用于回放。
+已实现：每个 attempt 创建一个新的 worker Agent/Session，身份从 review id 与 attempt number 派生。
+
+- **无痕模式（默认，`persistWorkerSessions: false`）**：worker 结束、失败或取消时不调用 `sessions.flush()`，直接 dispose live Agent handle，随后由 `src/consolidation-cleanup.ts` 精准清理该 worker id 在 `compaction-spine/shadow/`、`storages/session_projcache/sessions/` 和 `sessions/*/` 下产生的内部临时残留。
+- **审计模式（可选，`persistWorkerSessions: true`）**：先 flush 持久化 Session 并挂接到 `Memory Consolidation` 工作区，再 dispose live Agent handle，持久化 Session 保留用于回放。
 
 worker Session 不使用 source Session id，不 resume source，也不把 source events 当成 Session seed。source 是证据，worker 是一次新的审查过程，两者在 receipt 中显式关联。
 
 ### 6.2 Workspace 与上下文
 
-已实现：worker Session header 使用 `$DSH_HOME/memory/consolidator-workspace` 专属 cwd，使其持久化日志与正常项目 Session 物理分离。Web Host 提供 Workspace Registry 时，插件创建或复用 `Memory Consolidation` DSH Workspace，并在 worker flush 成功后挂接 Session；Headless 等没有该可选服务的组合仍使用专属 cwd，只是不建立原生 UI 分组。该字段不进入 worker 的动态输入，`suppressRuntimeContext()` 继续关闭所有普通 Workspace runtime context；Browser、proposal 与模型仍看不到 cwd。Memory Session catalog 在分类前同时排除受控 worker id 和专属 cwd 下的全部 Session，所以该 Workspace 整体不出现在会话整理页面；Host prepare 再按 cwd 拒绝直接请求，避免任何内部审计 Session 成为整理来源。target Workspace 仍只来自冻结的 source scope，不能由 worker 的运行归属或 proposal 修改。既有 worker Session 不做迁移。
+已实现：worker Session header 使用 `$DSH_HOME/memory/consolidator-workspace` 专属 cwd。默认无痕模式下该目录仅作为空占位目录，不注册 DSH Workspace；仅在开启 `persistWorkerSessions` 且 Web Host 提供 Workspace Registry 时，插件才创建或复用 `Memory Consolidation` DSH Workspace 并在 flush 成功后挂接审计 Session。该字段不进入 worker 的动态输入，`suppressRuntimeContext()` 继续关闭所有普通 Workspace runtime context；Browser、proposal 与模型仍看不到 cwd。Memory Session catalog 在分类前同时排除受控 worker id 和专属 cwd 下的全部 Session，所以该 Workspace 整体不出现在会话整理页面；Host prepare 再按 cwd 拒绝直接请求，避免任何内部审计 Session 成为整理来源。target Workspace 仍只来自冻结的 source scope，不能由 worker 的运行归属或 proposal 修改。既有 worker Session 不做迁移。
 
 worker 的模型可见信息分两部分：
 
@@ -143,7 +147,7 @@ worker 的模型可见信息分两部分：
 
 ### 6.3 能力限制
 
-已实现：worker 先以 scoped restriction 拒绝全部继承工具，再只注册一个 scoped proposal tool：`memory_review_propose`。工具参数声明 `final`、Global `replace-global`、Workspace `put/delete`、record 与 evidence range；Host parser 仍执行第二层严格校验。`final=false` 只校验草稿并允许下一轮，只有校验通过的 `final=true` 才结束 attempt。它不获得：
+已实现：worker 先以 scoped restriction 拒绝全部继承工具，再只注册一个 scoped proposal tool：`memory_review_propose`。工具参数声明 `final`、Workspace `put/delete`、record 与 evidence range（离线整理不包含 `replace-global`）；Host parser 仍执行第二层严格校验。`final=false` 只校验草稿并允许下一轮，只有校验通过的 `final=true` 才结束 attempt。它不获得：
 
 - `memory_update`；
 - 文件读写、shell、网络或 MCP 工具；
@@ -163,7 +167,7 @@ worker 的模型可见信息分两部分：
 - request header/context、assistant chunks、turn/step 边界、title 和其他日志事件不进入模型；
 - 非文本 user block 变成类型占位，凭据做 best-effort 脱敏，超过 4 KiB 的 fenced code block 变成带字节数的占位。
 
-完整事件不被修改，仍用于 source stability、receipt coverage 和审计。筛选不是末尾截断；动态 user-role 输入（turn evidence、Global 正文和 Workspace records）默认上限 128 KiB，超过时不创建 Agent，并写入 `evidence-too-large` receipt。debug 记录 source event/evidence 的数量和字节数，但不记录正文。
+完整事件不被修改，仍用于 source stability、receipt coverage 和审计。筛选不是末尾截断；动态 user-role 输入（turn evidence、Global 正文和 Workspace records）默认上限 256 KiB（`262144` bytes），超过时不创建 Agent，并写入 `evidence-too-large` receipt。debug 记录 source event/evidence 的数量和字节数，但不记录正文。
 
 已确定：整理 worker 使用插件自己的显式模型配置，不继承 Host 当前默认模型路由。第一版默认固定为当前 DSH 中成本较低的路由：
 
@@ -171,8 +175,9 @@ worker 的模型可见信息分两部分：
 provider: deepseek-official
 model: deepseek-v4-flash
 maxTokens: 8192
-timeoutMs: 120000
-maxInputBytes: 131072
+timeoutMs: 180000
+maxInputBytes: 262144
+persistWorkerSessions: false
 ```
 
 这是一个可覆盖的首次启动默认 route，不做价格查询，也不在运行时自动选择“最便宜”模型。Memory 设置页从 DSH 活跃模型目录读取可用文本模型，API key 仍由 DSH Models 页面管理；插件只以 CAS 保存 provider/model。设置文件存在后，保存的 route 覆盖默认 provider/model。修改只影响之后开始的 attempt，已经运行或写入 receipt 的 attempt 保留其快照 route。插件同时保留：
@@ -181,7 +186,7 @@ maxInputBytes: 131072
 - 整个 attempt 的端到端 timeout。
 - 筛选后动态输入的最大 UTF-8 字节数。
 
-timeout 或用户取消会 abort worker、等待其收敛并保存失败 receipt。第一版不自动换 Provider 或降低输入质量重试。
+timeout 或用户取消会 abort worker、等待其收敛并保存失败 receipt。当 Provider 返回畸形工具 JSON（`MALFORMED_RESPONSE` / JSON 解析错误）导致 `provider-failed` 时，runner 自动重试 1 次；其他失败不自动换 Provider 或降低输入质量重试。
 
 Prompt 要求 worker 跳过逐项复述和长篇规划，使用工具反馈修正草稿，并在完整 proposal 就绪时提交 `final=true`；证据不足时优先 `no-change`。多轮共享 attempt timeout，每轮仍使用模型感知的输出预算。
 
@@ -198,11 +203,6 @@ type ConsolidationProposal =
   | {
       outcome: 'changes'
       changes: Array<
-        | {
-            action: 'replace-global'
-            content: string
-            evidence: Array<{ fromSeq: number; toSeq: number }>
-          }
         | {
             action: 'put'
             record: {
@@ -222,6 +222,8 @@ type ConsolidationProposal =
     }
 ```
 
+> 注：历史 receipt 仍保留对旧 `replace-global` 条目的只读反序列化兼容（待 Issue #5 清理），但离线整理工具和 `parseChange()` 均拒绝新的 `replace-global`。
+
 ### 7.1 Host 校验
 
 已实现：Host 执行以下确定性检查：
@@ -229,12 +231,12 @@ type ConsolidationProposal =
 - 对象只含 schema 允许的字段；
 - `no-change` 必须是空 changes；`changes` 必须至少包含一项；
 - 每个 evidence range 非空、整数、顺序正确，并精确匹配一个实际提供给模型的 turn range；
-- `replace-global` 必须提供完整 Global Markdown，同一 proposal 最多一次；
+- 拒绝离线 `replace-global`；
 - `put` record 复用 `MemoryStore` 的 name、description、type、content 校验；
 - `delete` 只能引用 frozen Workspace 中存在的记录；
 - 同名重复 put/delete 拒绝；更新只使用 put，不允许对同名记录先 delete 再 put；
 - 模型不能提交 revision、scope 或路径，也不能选择 source Session 之外的 Workspace；
-- Host 将合法变化规范化为“replace-global、delete 按 name 排序、put 按 name 排序”的 batch。
+- Host 将合法变化规范化为“delete 按 name 排序、put 按 name 排序”的 Workspace batch。
 
 模型给出的顺序、名称、evidence 和内容都不可信。非法 draft 会返回 rejected，允许 Worker 在 attempt timeout 内修复；没有产生合法 final proposal 时写入 `invalid-proposal` receipt。
 
@@ -349,17 +351,14 @@ prepared/running/proposed
 
 ### 9.3 `committing` 恢复
 
-若 Host 在写入 `committing` 后崩溃，重启后再次触发同一 review 时不调用模型。Host 从 Worker Session 重建最终 plan，分别比较 Global 与 Workspace 的当前、before 和 planned revision：
+若 Host 在写入 `committing` 后崩溃，重启后再次触发同一 review 时优先不重新调用模型：
 
-| 两个作用域的状态 | 恢复动作 |
-|---|---|
-| 都是 before 或 planned | 只提交仍处于 before 的作用域 |
-| 都已等于 planned | 补写 committed receipt |
-| 任一为其他 revision | 写 target-conflict，不猜测也不覆盖 |
+- **审计模式（worker Session 存在）**：Host 从 worker Session 重建最终 plan，比较目标 Workspace 的当前、before 和 planned revision：处于 before 时补提交，等于 planned 时补写 `committed` receipt，为其他 revision 时写 `target-conflict`。
+- **无痕模式（worker Session 未落盘）**：若目标 Workspace 当前 revision 已等于 receipt 记录的 `plannedAfterRevision`，直接收敛为 `committed`；否则将该陈旧 `committing` receipt 标记为 `internal-error` 并安全重新执行本次整理，避免永久卡死。
 
 planned after 是内容寻址 revision。即使其他操作独立产生了完全相同 generation，最终状态等价，可以安全收敛为 committed。
 
-若崩溃后 source Session 已增长，runner 在 prepare 新 review 前按 source Session 发现最早的旧 `committing` receipt，先恢复或收敛旧事务；一次用户操作不同时恢复旧事务并启动新模型调用。
+若崩溃后 source Session 已增长，runner 在 prepare 新 review 前按 source Session 发现最早的旧 `committing` receipt，先恢复或收敛旧事务；扫描时若遇到损坏的 receipt 文件会记录 warning 并跳过，不阻断其他会话。
 
 ## 10. 并发与锁顺序
 
@@ -380,33 +379,35 @@ planned after 是内容寻址 revision。即使其他操作独立产生了完全
 
 ```text
 sessions/consolidate({ sessionId })
+sessions/skip({ sessionId })
+sessions/unskip({ sessionId })
 ```
 
 Browser 只提交 Session id。Host 从 persistence snapshot 解析 cwd、Workspace 和 revision。request 与 response 都在 Host/Browser 双侧运行时解析。
 
-第一版 RPC 等待一次手动 attempt 完成，并接受 Connection 的 AbortSignal。若 Web 长连接限制不适合模型调用，再改为 Host job + status endpoint；在验证前不预先增加任务系统。
+RPC 等待一次手动 attempt 完成，并接受 Connection 的 AbortSignal；前端通过插件级 `ConsolidationQueue` 实现多会话点击排队与严格串行执行，关闭设置页后队列继续运行。
 
 ### 11.2 UI
 
 已实现：
 
-- 只有 eligible Session 显示“整理”按钮；
+- 只有 eligible Session 显示“整理”与“忽略”按钮；支持“对话内已整理”自动标记与“撤销忽略”；
 - 左侧先按 opaque Workspace id 选择分组，右侧按 DSH `session/title` 投影显示 Session；无法解析 Workspace 的条目保留在“未归属”，无标题时显示本地化占位；
-- live 状态文案改为“Agent 仍处于活动状态”；
-- 执行中禁用页面内的重复触发；RPC 继续接受 Connection AbortSignal；
+- live 状态文案为“Agent 仍处于活动状态”；
+- 支持点击排队串行整理：只禁用当前整理中或已排队的单行，其余行可继续点击加入队列；点击“排队中 #N（点击取消）”可移出队列，有排队项时显示“清空排队 (N)”，关闭设置页不中断队列；
 - 完成后刷新 Sessions；Workspace 可通过对应栏目刷新查看；
-- 显示 receipt 状态、attempt 和变化数量，不展示模型路由、内部 revision、cwd、Workspace key 或路径；
+- 显示 receipt 状态、attempt 和变化数量，不展示模型路由、内部 revision、cwd、Workspace key；
 - 每个 review 只显示最新一次 attempt；receipt 内部继续保留最小化的完整 attempt 历史；
-- 失败后只提供手动重试，不自动重试、不自动切换模型；
-- 不轮询所有 Session，也不自动整理。
+- 仅对 `MALFORMED_RESPONSE`（畸形 JSON）自动重试 1 次，其他失败提供手动重试，不自动切换模型；
+- 不轮询所有 Session，也不自动调度整理。
 
-Sessions UI 会显示每个已有 attempt 的确定性 debug 路径：`$DSH_HOME/memory/debug/<review-id>/attempt-<n>.jsonl`。日志记录 worker/runner 阶段、route、数量和脱敏错误链，不复制 source evidence、memory/proposal 正文或凭据；模型可见正文仍只保留在 worker Session 中。
+Sessions UI 会直接展示由 Host 解析好的真实绝对路径（例如 `C:\Users\<user>\.dsh\memory\debug\<review-id>\attempt-<n>.jsonl`），不再显示未展开的 `$DSH_HOME` 字面量。日志记录 worker/runner 阶段、route、数量和脱敏错误链，不复制 source evidence、memory/proposal 正文或凭据。
 
 ## 12. 错误分类
 
 | 分类 | 是否写 receipt | 是否修改 Workspace | 是否允许手动重试 |
 |---|---|---|---|
-| source not found/ambiguous/live/changed | 是，若已生成 review id | 否 | 刷新后再判断 |
+| source not found/ambiguous/live/changed（含 `ENOENT` 映射为 `not-found`） | 是，若已生成 review id | 否 | 刷新后再判断 |
 | empty/no useful events | `no-change` | 否 | 成功幂等，不需要 |
 | user cancelled/timeout | 是 | 否，commit barrier 前 | 是 |
 | Provider failure | 是 | 否 | 是 |
@@ -472,4 +473,4 @@ Sessions UI 会显示每个已有 attempt 的确定性 debug 路径：`$DSH_HOME
 | 失败重试展示 | UI 只显示最新 attempt；receipt 保留最小化历史；失败只能手动重试 |
 | 空白与低信息 Session | 只确定性跳过严格空白；其他低信息输入交给模型判断，合法 `no-change` 即成功 |
 | 已增长 Session | M3 不做增量 watermark；revision 变化形成新 review，并重新审查完整逻辑事件；增量整理推迟到 M4 评估 |
-| 删除 | 允许模型提出带 evidence 的 Workspace `delete`；Global 仅允许完整 `replace-global`；仍受 Host 校验、receipt 审计和 CAS 保护 |
+| 删除 | 允许模型提出带 evidence 的 Workspace `delete`；离线整理不修改 Global；仍受 Host 校验、receipt 审计和 CAS 保护 |

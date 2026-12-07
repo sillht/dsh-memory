@@ -130,36 +130,37 @@ Agent 可以在以下情况调用 `memory_update`：
 
 ## 7. Session 整理
 
-Session 整理是第一版核心闭环。它的目标是从一个已经持久化、当前不 live 且带合法 cwd 的 Session 中生成 Global 与当前 Workspace 的候选变化。
+Session 整理是第一版核心闭环。它的目标是从一个已经持久化、当前不 live 且带合法 cwd 的 Session 中生成来源 Workspace 的候选变化（Global 记忆仅在对话内通过 `memory_update` 显式修改，不在离线整理中自动改动）。
 
 流程：
 
 ```text
-用户选择稳定 Session
+用户点击整理 / 加入串行队列
   -> SessionPersistence 获取后端无关 snapshot/revision
   -> 再次确认 Session 不 live 且 revision 未变化
-  -> 读取完整逻辑事件，确定性投影为 turn evidence，并读取 Global 与当前 Workspace generation
-  -> 受限 Consolidator Agent 通过多轮工具调用形成 replace-global/put/delete/no-change proposal
-  -> Host 校验 proposal、source revision 和两个 memory revision
-  -> MemoryStore 原子提交全部变化
-  -> 保存 Markdown receipt
+  -> 读取完整逻辑事件，确定性投影为 turn evidence，并读取 Global（只读参考）与当前 Workspace generation
+  -> 受限 Consolidator Agent 通过多轮工具调用形成 Workspace put/delete/no-change proposal
+  -> Host 校验 proposal、source revision 和 Workspace memory revision
+  -> MemoryStore 原子提交变化
+  -> 保存 Markdown receipt，并在默认无痕模式下清理临时会话与内部缓存痕迹
 ```
 
 约束：
 
 - 通过 `SessionPersistence` API 读取，不扫描 JSONL 或假设具体后端；
-- Consolidator 只能修改 Global 与 source Session 所在 Workspace；项目局部事实不得写入 Global；
+- Consolidator 只能修改 source Session 所在 Workspace；Global 仅在对话内显式修改；
 - 模型只提出结构化变化，Host 负责确定性校验和提交；
 - 失败、取消、非法输出或冲突都不能产生部分写入；
 - 完整逻辑事件保留在 Host；模型只接收可回放的 turn evidence，不接收请求元数据、流式片段或工具正文；
-- 不静默截断过长输入；筛选后的动态输入超过显式上限时记录 `evidence-too-large`；
+- 不静默截断过长输入；筛选后的动态输入超过显式上限（默认 256 KiB）时记录 `evidence-too-large`；
 - 同一 source session revision 与 consolidator version 的成功结果具有稳定 review id，重复执行不再次调用模型；
-- 整理输入和输出保存在独立 worker Session 中，使用专属运行 cwd 与 DSH Workspace 隔离普通项目历史，同时不改变由 source Session 决定的记忆目标，保证模型可见过程可回放。
+- 默认以无痕模式运行，不落盘临时 worker Session、不创建 `Memory Consolidation` 工作区，并自动清理内部 shadow/缓存残留；用户可在设置页按需开启「保留整理审计会话」以保留可回放的独立 worker Session；
+- 支持「忽略 / 撤销忽略」（零模型调用）与「对话内已整理」自动标记；
 - 若旧 review 停在 commit barrier，即使 source revision 已增长，也先恢复或收敛旧事务，再由下一次显式触发处理新 revision。
 
-Receipt 位于 `reviews/<review-id>.md`，记录来源 Session、source revision、Workspace、覆盖 seq、worker Session、状态、Workspace 提交前后 revision、proposal hash 和实际变化摘要，不复制完整对话或详细记忆正文。Global 的提交计划由 worker Session 中的最终 proposal 重建，并由 proposal hash 校验。
+Receipt 位于 `reviews/<review-id>.md`，记录来源 Session、source revision、Workspace、覆盖 seq、worker Session、状态、Workspace 提交前后 revision、proposal hash 和实际变化摘要，不复制完整对话或详细记忆正文。
 
-第一版只提供 UI 手动触发。自动 idle、周期任务、批处理和重试以后调用同一个 `SessionConsolidator`，不另建一套整理逻辑。
+当前提供 UI 手动点击与点击排队串行整理。自动 idle、周期任务和无人值守批处理以后调用同一个 `SessionConsolidator`，不另建一套整理逻辑。
 
 完整阶段、proposal schema、worker 能力边界、receipt 状态机、崩溃恢复和待讨论问题集中维护在 [session-consolidation.md](session-consolidation.md)。本文只保留不随实现细节变化的产品规则。
 
@@ -171,8 +172,8 @@ Memory 是 DSH Settings 中独立 section，包含：
 |---|---|
 | 全局记忆 | 编辑完整 `GLOBAL.md`，使用 revision 保存 |
 | 工作区记忆 | 浏览 Workspace、索引和详细记录，批量提交 mutation |
-| 会话整理 | 先选择 Workspace，再按标题浏览稳定 Session、触发整理并查看 receipt；内部整理 Workspace 不显示且不能作为来源 |
-| 设置 | 从 DSH 已激活的文本模型中选择整理模型，并按需开启详细 Debug 日志；凭据和每个 route 的模型能力仍由 DSH 管理 |
+| 会话整理 | 先选择 Workspace，再按标题浏览稳定 Session，支持点击排队串行整理、取消/清空排队、忽略/撤销忽略并查看 receipt；内部整理 Workspace 不显示且不能作为来源 |
+| 设置 | 从 DSH 已激活的文本模型中选择整理模型，并按需开启详细 Debug 日志与「保留整理审计会话」（默认均关闭）；凭据和每个 route 的模型能力仍由 DSH 管理 |
 
 页面顶部另有只读状态摘要，展示本机 memory root、字节数和 Workspace 数量；错误与最近操作结果在当前页面就地显示。
 
@@ -186,8 +187,9 @@ Browser 与 Host 是两个 Cordis tree。Browser 只能通过 `/memory` Connecti
 | `global/read` / `global/replace` | Global 读取与 CAS 保存 |
 | `workspaces/list` | Workspace 摘要列表 |
 | `workspace/read` / `workspace/commit` | 读取和批量提交一个 Workspace |
-| `sessions/list` / `sessions/consolidate` | 列出可整理 Session并触发一次整理 |
-| `models/read` / `models/select` | 投影 DSH 活跃模型目录，并以 CAS 保存整理模型和 Debug 开关 |
+| `sessions/list` / `sessions/consolidate` | 列出可整理 Session 并触发一次整理 |
+| `sessions/skip` / `sessions/unskip` | 忽略或撤销忽略当前 revision 的 Session（零模型调用） |
+| `models/read` / `models/select` | 投影 DSH 活跃模型目录，并以 CAS 保存整理模型、Debug 开关与审计会话开关 |
 
 Host 与 Browser 都必须解析 wire value。Browser 只提交 opaque Workspace id 或 Session id，Host 解析权威 scope。v0.1 不轮询也不推送 memory-change；用户打开页面、切换页面、完成操作或点击 Refresh 时重新读取。
 
@@ -216,7 +218,7 @@ Session 标题是 DSH Session 日志中最新 `session/title` 事件的派生视
 - 跨 Workspace 搜索和 Workspace 经验自动提升为 Global；
 - 数据库、向量库、知识图谱、语义 reranker 和多 Provider 路由；
 - 多设备同步、Documents 管理和自动生成 Skill；
-- Session 自动调度、批量整理和增量处理；
+- Session 自动调度、无人值守批量整理和增量处理（手动点击排队串行整理已支持）；
 - 独立访问账本、自动淘汰、归档与恢复；
 - 策略自动更新和代码自修改。
 
