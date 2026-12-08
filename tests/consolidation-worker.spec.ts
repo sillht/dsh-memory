@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -16,6 +16,7 @@ import {
   type ConsolidationAgentErrorListener,
   type ConsolidationWorkerScope,
 } from '../src/consolidation-worker.ts'
+import { ConsolidationDebugStore } from '../src/consolidation-debug.ts'
 import { MarkdownMemoryStore } from '../src/memory-store.ts'
 import { SessionConsolidator, type SessionConsolidationInput } from '../src/session-consolidator.ts'
 
@@ -445,8 +446,11 @@ describe('SessionConsolidationWorker', () => {
     expect(rendered).not.toContain(input.workspace.revision)
   })
 
-  it('stops a looping worker when maxSteps is exceeded and still cleans up ephemeral Sessions', async () => {
+  it('stops a looping worker when maxSteps is exceeded, records debug diagnostics, and cleans up ephemeral Sessions', async () => {
     const { input, consolidator } = await inputAndConsolidator()
+    const debugRoot = mkdtempSync(join(tmpdir(), 'dsh-memory-worker-debug-'))
+    roots.push(debugRoot)
+    const debug = new ConsolidationDebugStore(debugRoot)
     const host = new FakeWorkerHost({ kind: 'loop', maxIterations: 10 })
     const cleaned: string[] = []
     await expect(new SessionConsolidationWorker(
@@ -454,7 +458,7 @@ describe('SessionConsolidationWorker', () => {
       host.agents,
       host.sessions,
       { maxSteps: 3, persistWorkerSessions: false },
-      undefined,
+      debug,
       undefined,
       undefined,
       (workerSessionId) => { cleaned.push(workerSessionId) },
@@ -463,6 +467,30 @@ describe('SessionConsolidationWorker', () => {
     expect(host.modelRequests).toBe(3)
     expect(host.disposed).toBe(1)
     expect(cleaned).toEqual([`session-memory-review-${'a'.repeat(64)}-attempt-1`])
+
+    const logLines = readFileSync(debug.pathFor({ reviewId: input.reviewId, attempt: 1 }), 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as Record<string, unknown>)
+    expect(logLines).toContainEqual(expect.objectContaining({
+      stage: 'worker-step-limit-exceeded',
+      attemptedStep: 4,
+      completedSteps: 3,
+      maxSteps: 3,
+    }))
+  })
+
+  it('allows a worker to finalize exactly on maxSteps without tripping the step limit', async () => {
+    const { input, consolidator } = await inputAndConsolidator()
+    const host = new FakeWorkerHost({ kind: 'multiple', proposals: [validProposal, validProposal] })
+    await expect(new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      host.sessions,
+      { maxSteps: 2 },
+    ).run(input, 1)).resolves.toMatchObject({ plan: { proposal: { outcome: 'changes' } } })
+    expect(host.modelRequests).toBe(2)
+    expect(host.disposed).toBe(1)
   })
 
   it('validates explicit worker model and execution limits', () => {

@@ -332,6 +332,10 @@ describe('Host Cordis composition', () => {
       change_count: 1,
     })
     await expect(tool.execute({
+      change: { action: 'replace_global', content: '   \n\t ' },
+    }, { agent: firstAgent })).rejects.toThrow(/global memory content must not be empty/)
+    expect((await memory.readGlobal()).content).toBe('# Global Memory\n\nUpdated.\n')
+    await expect(tool.execute({
       change: {
         action: 'update_workspace',
         changes: [{ action: 'delete', name: 'first-record' }],

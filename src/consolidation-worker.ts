@@ -306,7 +306,8 @@ export class SessionConsolidationWorker {
             if (steps > config.maxSteps) {
               stepLimitExceeded = true
               this.debug?.record(debugIdentity, 'worker-step-limit-exceeded', {
-                steps,
+                attemptedStep: steps,
+                completedSteps: steps - 1,
                 maxSteps: config.maxSteps,
               })
               return { kind: 'reject' }
