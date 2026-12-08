@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -16,6 +16,7 @@ import {
   type ConsolidationAgentErrorListener,
   type ConsolidationWorkerScope,
 } from '../src/consolidation-worker.ts'
+import { ConsolidationDebugStore } from '../src/consolidation-debug.ts'
 import { MarkdownMemoryStore } from '../src/memory-store.ts'
 import { SessionConsolidator, type SessionConsolidationInput } from '../src/session-consolidator.ts'
 
@@ -35,6 +36,7 @@ type Behavior =
   | { kind: 'valid'; proposal: unknown }
   | { kind: 'invalid'; proposal: unknown }
   | { kind: 'multiple'; proposals: [unknown, unknown] }
+  | { kind: 'loop'; maxIterations: number }
   | { kind: 'missing' }
   | { kind: 'provider-failed'; error: Error }
 
@@ -127,6 +129,16 @@ class FakeWorkerHost {
         this.modelRequests += 1
         call(this.behavior.proposals[1], true)
       }
+    }
+    if (this.behavior.kind === 'loop') {
+      call({ outcome: 'changes', changes: [] }, false)
+      for (let step = 2; step <= this.behavior.maxIterations; step += 1) {
+        const next = await this.preStep?.({ step }, async () => ({ kind: 'enter', messages: [] }))
+        if (next?.kind === 'reject') return
+        this.modelRequests += 1
+        call({ outcome: 'changes', changes: [] }, false)
+      }
+      return
     }
     if (!concluded) {
       const second = await this.preStep?.({ step: 2 }, async () => ({ kind: 'enter', messages: [] }))
@@ -247,6 +259,13 @@ describe('SessionConsolidationWorker', () => {
 
     const replay = JSON.stringify(host.events)
     expect(replay).toContain('【底层整理协议（勿随意删改）】')
+    expect(replay).toContain('严禁跨 turn 合并区间')
+    expect(replay).toContain('严禁推测补全')
+    expect(replay).toContain('非空单行')
+    expect(replay).toContain('feedback')
+    expect(replay).toContain('project')
+    expect(replay).toContain('reference')
+    expect(replay).not.toContain('可按需自由修改，不影响底层运行')
     expect(replay).toContain('source-session')
     expect(replay).toContain('Remember the verification rule.')
     expect(replay).toContain(CONSOLIDATION_PROPOSAL_TOOL)
@@ -427,6 +446,53 @@ describe('SessionConsolidationWorker', () => {
     expect(rendered).not.toContain(input.workspace.revision)
   })
 
+  it('stops a looping worker when maxSteps is exceeded, records debug diagnostics, and cleans up ephemeral Sessions', async () => {
+    const { input, consolidator } = await inputAndConsolidator()
+    const debugRoot = mkdtempSync(join(tmpdir(), 'dsh-memory-worker-debug-'))
+    roots.push(debugRoot)
+    const debug = new ConsolidationDebugStore(debugRoot)
+    const host = new FakeWorkerHost({ kind: 'loop', maxIterations: 10 })
+    const cleaned: string[] = []
+    await expect(new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      host.sessions,
+      { maxSteps: 3, persistWorkerSessions: false },
+      debug,
+      undefined,
+      undefined,
+      (workerSessionId) => { cleaned.push(workerSessionId) },
+    ).run(input, 1))
+      .rejects.toMatchObject({ name: 'ConsolidationWorkerError', code: 'max-steps' })
+    expect(host.modelRequests).toBe(3)
+    expect(host.disposed).toBe(1)
+    expect(cleaned).toEqual([`session-memory-review-${'a'.repeat(64)}-attempt-1`])
+
+    const logLines = readFileSync(debug.pathFor({ reviewId: input.reviewId, attempt: 1 }), 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as Record<string, unknown>)
+    expect(logLines).toContainEqual(expect.objectContaining({
+      stage: 'worker-step-limit-exceeded',
+      attemptedStep: 4,
+      completedSteps: 3,
+      maxSteps: 3,
+    }))
+  })
+
+  it('allows a worker to finalize exactly on maxSteps without tripping the step limit', async () => {
+    const { input, consolidator } = await inputAndConsolidator()
+    const host = new FakeWorkerHost({ kind: 'multiple', proposals: [validProposal, validProposal] })
+    await expect(new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      host.sessions,
+      { maxSteps: 2 },
+    ).run(input, 1)).resolves.toMatchObject({ plan: { proposal: { outcome: 'changes' } } })
+    expect(host.modelRequests).toBe(2)
+    expect(host.disposed).toBe(1)
+  })
+
   it('validates explicit worker model and execution limits', () => {
     expect(resolveConsolidationWorkerConfig({})).toMatchObject({
       provider: 'deepseek-official',
@@ -434,10 +500,13 @@ describe('SessionConsolidationWorker', () => {
       maxTokens: 8192,
       timeoutMs: 180000,
       maxInputBytes: 262144,
+      maxSteps: 6,
     })
     expect(() => resolveConsolidationWorkerConfig({ provider: ' ' })).toThrow(/provider/)
     expect(() => resolveConsolidationWorkerConfig({ maxTokens: 0 })).toThrow(/maxTokens/)
     expect(() => resolveConsolidationWorkerConfig({ timeoutMs: 1.5 })).toThrow(/timeoutMs/)
     expect(() => resolveConsolidationWorkerConfig({ maxInputBytes: 0 })).toThrow(/maxInputBytes/)
+    expect(() => resolveConsolidationWorkerConfig({ maxSteps: 0 })).toThrow(/maxSteps/)
+    expect(() => resolveConsolidationWorkerConfig({ maxSteps: 1.5 })).toThrow(/maxSteps/)
   })
 })

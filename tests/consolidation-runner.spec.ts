@@ -41,6 +41,7 @@ class FakeWorker implements ConsolidationWorkerDriver {
     maxTokens: 8192,
     timeoutMs: 120000,
     maxInputBytes: 131072,
+    maxSteps: 6,
     persistWorkerSessions: false,
   }
   calls = 0

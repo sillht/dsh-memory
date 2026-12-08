@@ -207,6 +207,9 @@ export class MarkdownMemoryStore extends Service {
     expectedRevision: MemoryRevision
     content: string
   }): Promise<MemoryCommitResult> {
+    if (input.content.trim() === '') {
+      throw new MemoryValidationError('global memory content must not be empty')
+    }
     return this.withLock('global', async () => {
       const current = this.readGlobalSync()
       if (current.revision !== input.expectedRevision) throw new MemoryConflictError(current.revision)
