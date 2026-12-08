@@ -8,7 +8,7 @@
 
 ## 一、与原版 `hr98w/dsh-memory` 的核心差异总览
 
-| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory` (v1.2.1) |
+| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory` (v1.2.2) |
 | --- | --- | --- |
 | **全局记忆安全** | 离线会话整理可以修改 `GLOBAL.md`（容易把单项目细节污染到全局） | **三层物理锁死**（提示词 + 工具 Schema + Host 校验），离线整理只改当前工作区，全局记忆仅允许对话中由用户明确指令修改 |
 | **提示词结构** | 英文提示词，底层协议与偏好混写 | **双层解耦中文提示词**：底层协议（勿改）与用户偏好（可自由调整）分离，中文优先并强调沉淀踩坑经验 |
@@ -21,6 +21,22 @@
 ---
 
 ## 二、版本详细变更记录
+
+### [1.2.2] - 2026-12-09（中文工作区名、安全阀与提示词契约对齐）
+
+> 关联单据：[Issue #7](https://github.com/sillht/dsh-memory/issues/7) · [PR #8](https://github.com/sillht/dsh-memory/pull/8) · [Issue #10](https://github.com/sillht/dsh-memory/issues/10) · [Issue #9](https://github.com/sillht/dsh-memory/issues/9) · [PR #13](https://github.com/sillht/dsh-memory/pull/13)
+
+- **为什么要改**：
+  1. 中文或含空格的工作区目录名此前在设置页会被截断成 `workspace` / `1`，难以辨认；
+  2. 后台整理遇到弱模型反复试错时缺少步数上限刹车，对话内 `GLOBAL.md` 也缺少防空白覆盖底线；
+  3. 对话与后台整理提示词和底层校验规则存在若干隐性契约差，容易引起静默覆盖、跨 turn 拒稿或证据不足脑补。
+- **具体改动**：
+  1. **保留并原样显示原始工作区名**（`src/memory-store.ts`、`src/session-catalog.ts`）：保持磁盘目录名为纯 ASCII（`<slug>-<hash16>`）且不向浏览器暴露 `cwd`，通过工作区目录内自包含 `.workspace.json` 持久化原始目录名；支持原子替换保留、损坏安全降级与自愈，以及历史老目录按需补写（绝不为无记忆项目新建空目录）。
+  2. **后台整理 `maxSteps` 硬刹车与 `GLOBAL.md` 防清空**（`src/consolidation-worker.ts`、`src/memory-store.ts`、`src/index.ts`）：新增 `maxSteps`（默认 `6`）步数上限，超限通过 `agent/pre-step` 立即终止、记录诊断并照常清理隐形会话；`commitGlobal` 拦截空/纯空白覆盖，保护已有全局记忆。
+  3. **提示词契约对齐**（`src/index.ts`、`src/consolidation-worker.ts`）：补齐 `put` 全量覆盖前先读旧文件、同批次 `delete` 在 `put` 之前、`description` 非空单行、禁用保留名 `memory`、`evidence` 逐字匹配单个 turn、证据不足严禁推测补全、`feedback / project / reference` 三枚举语义与正文组织结构，并移除误导模型的括号提示。
+- **测试覆盖**：总计 21 个测试文件 / 154 条测试全绿（`pnpm run check` 通过）。
+
+---
 
 ### [1.2.1] - 2026-12-07（防御性加固）
 
