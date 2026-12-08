@@ -87,6 +87,7 @@ async function createRunnerFixture() {
       maxTokens: 8192,
       timeoutMs: 180000,
       maxInputBytes: 262144,
+      maxSteps: 6,
       persistWorkerSessions: false,
     },
     async run(input: Parameters<SessionConsolidator['planProposal']>[0], attempt: number) {
