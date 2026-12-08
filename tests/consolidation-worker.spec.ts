@@ -258,6 +258,13 @@ describe('SessionConsolidationWorker', () => {
 
     const replay = JSON.stringify(host.events)
     expect(replay).toContain('【底层整理协议（勿随意删改）】')
+    expect(replay).toContain('严禁跨 turn 合并区间')
+    expect(replay).toContain('严禁推测补全')
+    expect(replay).toContain('非空单行')
+    expect(replay).toContain('feedback')
+    expect(replay).toContain('project')
+    expect(replay).toContain('reference')
+    expect(replay).not.toContain('可按需自由修改，不影响底层运行')
     expect(replay).toContain('source-session')
     expect(replay).toContain('Remember the verification rule.')
     expect(replay).toContain(CONSOLIDATION_PROPOSAL_TOOL)
