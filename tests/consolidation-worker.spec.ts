@@ -35,6 +35,7 @@ type Behavior =
   | { kind: 'valid'; proposal: unknown }
   | { kind: 'invalid'; proposal: unknown }
   | { kind: 'multiple'; proposals: [unknown, unknown] }
+  | { kind: 'loop'; maxIterations: number }
   | { kind: 'missing' }
   | { kind: 'provider-failed'; error: Error }
 
@@ -127,6 +128,16 @@ class FakeWorkerHost {
         this.modelRequests += 1
         call(this.behavior.proposals[1], true)
       }
+    }
+    if (this.behavior.kind === 'loop') {
+      call({ outcome: 'changes', changes: [] }, false)
+      for (let step = 2; step <= this.behavior.maxIterations; step += 1) {
+        const next = await this.preStep?.({ step }, async () => ({ kind: 'enter', messages: [] }))
+        if (next?.kind === 'reject') return
+        this.modelRequests += 1
+        call({ outcome: 'changes', changes: [] }, false)
+      }
+      return
     }
     if (!concluded) {
       const second = await this.preStep?.({ step: 2 }, async () => ({ kind: 'enter', messages: [] }))
@@ -427,6 +438,26 @@ describe('SessionConsolidationWorker', () => {
     expect(rendered).not.toContain(input.workspace.revision)
   })
 
+  it('stops a looping worker when maxSteps is exceeded and still cleans up ephemeral Sessions', async () => {
+    const { input, consolidator } = await inputAndConsolidator()
+    const host = new FakeWorkerHost({ kind: 'loop', maxIterations: 10 })
+    const cleaned: string[] = []
+    await expect(new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      host.sessions,
+      { maxSteps: 3, persistWorkerSessions: false },
+      undefined,
+      undefined,
+      undefined,
+      (workerSessionId) => { cleaned.push(workerSessionId) },
+    ).run(input, 1))
+      .rejects.toMatchObject({ name: 'ConsolidationWorkerError', code: 'max-steps' })
+    expect(host.modelRequests).toBe(3)
+    expect(host.disposed).toBe(1)
+    expect(cleaned).toEqual([`session-memory-review-${'a'.repeat(64)}-attempt-1`])
+  })
+
   it('validates explicit worker model and execution limits', () => {
     expect(resolveConsolidationWorkerConfig({})).toMatchObject({
       provider: 'deepseek-official',
@@ -434,10 +465,13 @@ describe('SessionConsolidationWorker', () => {
       maxTokens: 8192,
       timeoutMs: 180000,
       maxInputBytes: 262144,
+      maxSteps: 6,
     })
     expect(() => resolveConsolidationWorkerConfig({ provider: ' ' })).toThrow(/provider/)
     expect(() => resolveConsolidationWorkerConfig({ maxTokens: 0 })).toThrow(/maxTokens/)
     expect(() => resolveConsolidationWorkerConfig({ timeoutMs: 1.5 })).toThrow(/timeoutMs/)
     expect(() => resolveConsolidationWorkerConfig({ maxInputBytes: 0 })).toThrow(/maxInputBytes/)
+    expect(() => resolveConsolidationWorkerConfig({ maxSteps: 0 })).toThrow(/maxSteps/)
+    expect(() => resolveConsolidationWorkerConfig({ maxSteps: 1.5 })).toThrow(/maxSteps/)
   })
 })

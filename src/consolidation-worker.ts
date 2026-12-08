@@ -20,6 +20,7 @@ export interface ConsolidationWorkerConfig {
   readonly maxTokens: number
   readonly timeoutMs: number
   readonly maxInputBytes: number
+  readonly maxSteps: number
   readonly persistWorkerSessions: boolean
 }
 
@@ -29,6 +30,7 @@ export const DEFAULT_CONSOLIDATION_WORKER_CONFIG: ConsolidationWorkerConfig = {
   maxTokens: 8_192,
   timeoutMs: 180_000,
   maxInputBytes: 262_144,
+  maxSteps: 6,
   persistWorkerSessions: false,
 }
 
@@ -97,6 +99,7 @@ export type ConsolidationOutputTokenResolver = (
 
 export type ConsolidationWorkerErrorCode =
   | 'missing-proposal'
+  | 'max-steps'
 
 export class ConsolidationWorkerError extends Error {
   constructor(readonly code: ConsolidationWorkerErrorCode, message: string) {
@@ -197,6 +200,8 @@ export class SessionConsolidationWorker {
     let plan: ConsolidationProposalPlan | undefined
     let agentFailure: unknown
     let submissions = 0
+    let steps = 0
+    let stepLimitExceeded = false
     const debugIdentity = { reviewId: input.reviewId, attempt }
     this.debug?.record(debugIdentity, 'worker-start', {
       sourceSessionId: input.source.sessionId,
@@ -294,6 +299,18 @@ export class SessionConsolidationWorker {
             }
           }))
           installModelSelection(agentCtx as unknown as Context)
+          agentCtx.on('agent/pre-step', async (_payload, next) => {
+            steps += 1
+            if (steps > config.maxSteps) {
+              stepLimitExceeded = true
+              this.debug?.record(debugIdentity, 'worker-step-limit-exceeded', {
+                steps,
+                maxSteps: config.maxSteps,
+              })
+              return { kind: 'reject' }
+            }
+            return next()
+          })
           agentCtx.on('agent/error', ({ error }) => {
             agentFailure ??= error
             this.debug?.failure(debugIdentity, 'agent-error', error)
@@ -326,6 +343,12 @@ export class SessionConsolidationWorker {
         throw new ConsolidationProviderError('consolidation Agent failed during its model turn', { cause: agentFailure })
       }
       if (plan === undefined) {
+        if (stepLimitExceeded) {
+          throw new ConsolidationWorkerError(
+            'max-steps',
+            `consolidation worker exceeded the maximum of ${config.maxSteps} steps without a valid proposal`,
+          )
+        }
         throw new ConsolidationWorkerError(
           'missing-proposal',
           'consolidation worker completed without a valid proposal',
@@ -415,6 +438,9 @@ export function resolveConsolidationWorkerConfig(
   }
   if (!Number.isSafeInteger(resolved.maxInputBytes) || resolved.maxInputBytes < 1) {
     throw new TypeError('consolidation maxInputBytes must be a positive safe integer')
+  }
+  if (!Number.isSafeInteger(resolved.maxSteps) || resolved.maxSteps < 1) {
+    throw new TypeError('consolidation maxSteps must be a positive safe integer')
   }
   if (typeof resolved.persistWorkerSessions !== 'boolean') {
     throw new TypeError('consolidation persistWorkerSessions must be a boolean')

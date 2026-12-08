@@ -80,6 +80,7 @@ export const Config = z.object({
     maxTokens: z.number().step(1).min(1).default(DEFAULT_CONSOLIDATION_WORKER_CONFIG.maxTokens),
     timeoutMs: z.number().step(1).min(1).default(DEFAULT_CONSOLIDATION_WORKER_CONFIG.timeoutMs),
     maxInputBytes: z.number().step(1).min(1).default(DEFAULT_CONSOLIDATION_WORKER_CONFIG.maxInputBytes),
+    maxSteps: z.number().step(1).min(1).default(DEFAULT_CONSOLIDATION_WORKER_CONFIG.maxSteps),
     persistWorkerSessions: z.boolean().default(DEFAULT_CONSOLIDATION_WORKER_CONFIG.persistWorkerSessions),
   }).default({}),
 })

@@ -509,4 +509,26 @@ describe('MarkdownMemoryStore', () => {
     expect(listed.map(entry => entry.displayName)).toEqual(['工作区', '工作区'])
     expect(new Set(listed.map(entry => entry.workspaceId)).size).toBe(2)
   })
+
+  it('rejects empty or whitespace-only GLOBAL.md replacements while allowing non-empty edits', async () => {
+    const memory = store()
+    memory.initialize()
+    const initial = await memory.readGlobal()
+
+    for (const blank of ['', '   ', '\n\t  \r\n']) {
+      await expect(memory.commitGlobal({
+        expectedRevision: initial.revision,
+        content: blank,
+      })).rejects.toBeInstanceOf(MemoryValidationError)
+    }
+
+    expect((await memory.readGlobal()).content).toBe(initial.content)
+
+    const trimmed = await memory.commitGlobal({
+      expectedRevision: initial.revision,
+      content: '# Global Memory\n',
+    })
+    expect(trimmed.operation).toBe('update')
+    expect((await memory.readGlobal()).content).toBe('# Global Memory\n')
+  })
 })

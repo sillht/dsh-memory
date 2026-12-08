@@ -460,6 +460,22 @@ describe('Host Cordis composition', () => {
       value: { workspaces: [{ workspaceId, displayName: '工作区 07' }] },
     })
 
+    // Empty or whitespace-only global/replace must be rejected as bad-request without clearing GLOBAL.md
+    const globalBefore = await rpcHandler?.('global/read', {}, signal)
+    if (globalBefore?.ok !== true) throw new Error('expected global/read ok')
+    const globalView = globalBefore.value as { content: string; revision: string }
+    expect(await rpcHandler?.('global/replace', {
+      expectedRevision: globalView.revision,
+      content: '   \n',
+    }, signal)).toMatchObject({
+      ok: false,
+      error: { code: 'bad-request', message: expect.stringContaining('global memory content must not be empty') },
+    })
+    expect(await rpcHandler?.('global/read', {}, signal)).toMatchObject({
+      ok: true,
+      value: { content: globalView.content, revision: globalView.revision },
+    })
+
     await fiber.dispose()
   })
 })
