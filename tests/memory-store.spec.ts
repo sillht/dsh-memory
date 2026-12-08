@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -289,5 +289,224 @@ describe('MarkdownMemoryStore', () => {
       if (prevHome === undefined) delete process.env.HOME
       else process.env.HOME = prevHome
     }
+  })
+
+  it('preserves original non-ASCII and spaced Workspace display names while keeping ASCII directory keys', async () => {
+    const memory = store()
+    memory.initialize()
+    const cases = [
+      { cwd: '/secret-parent/工作区', expectedDisplayName: '工作区', expectedSlug: 'workspace' },
+      { cwd: '/secret-parent/07-工作区', expectedDisplayName: '07-工作区', expectedSlug: '07' },
+      { cwd: '/secret-parent/工作区1', expectedDisplayName: '工作区1', expectedSlug: '1' },
+      { cwd: '/secret-parent/My Project 工作区', expectedDisplayName: 'My Project 工作区', expectedSlug: 'my-project' },
+    ]
+
+    for (const item of cases) {
+      const scope = memory.scopeForCwd(item.cwd)
+      expect(scope.key).toMatch(new RegExp(`^${item.expectedSlug}-[a-f0-9]{16}$`, 'u'))
+      expect(memory.workspaceDisplayNameForCwd(item.cwd)).toBe(item.expectedDisplayName)
+      expect(memory.workspaceReferenceForCwd(item.cwd).displayName).toBe(item.expectedDisplayName)
+
+      const empty = await memory.readWorkspace(scope)
+      await memory.commitWorkspace({
+        scope,
+        expectedRevision: empty.revision,
+        changes: [{ action: 'put', record: {
+          name: 'note',
+          description: 'Chinese workspace test.',
+          type: 'project',
+          content: 'Body.\n',
+        } }],
+      })
+    }
+
+    const rootCwd = resolve('/')
+    expect(memory.workspaceDisplayNameForCwd(rootCwd)).toBe('workspace')
+    expect(memory.workspaceReferenceForCwd(rootCwd).displayName).toBe('workspace')
+
+    const catalog = memory.listWorkspaces()
+    expect(catalog.workspaces.map(entry => entry.displayName).sort())
+      .toEqual(cases.map(item => item.expectedDisplayName).sort())
+    for (const item of cases) {
+      const ref = memory.workspaceReferenceForCwd(item.cwd)
+      const view = memory.readWorkspaceById(ref.workspaceId)
+      expect(view?.displayName).toBe(item.expectedDisplayName)
+      const serialized = JSON.stringify(view)
+      const normalizedCwd = resolve(item.cwd)
+      expect(serialized).not.toContain(normalizedCwd)
+      expect(serialized).not.toContain(JSON.stringify(normalizedCwd).slice(1, -1))
+      expect(serialized).not.toContain('secret-parent')
+    }
+  })
+
+  it('retains workspace metadata across Browser edits, deletes, and clearing without affecting revision', async () => {
+    const memory = store()
+    memory.initialize()
+    const scope = memory.scopeForCwd('/work/中文工作区')
+    const empty = await memory.readWorkspace(scope)
+    const created = await memory.commitWorkspace({
+      scope,
+      expectedRevision: empty.revision,
+      changes: [{ action: 'put', record: {
+        name: 'alpha',
+        description: 'Initial note.',
+        type: 'project',
+        content: 'Alpha.\n',
+      } }],
+    })
+
+    const metadataPath = join(scope.directory, '.workspace.json')
+    expect(existsSync(metadataPath)).toBe(true)
+    expect(JSON.parse(readFileSync(metadataPath, 'utf8'))).toEqual({ displayName: '中文工作区' })
+
+    const ref = memory.workspaceReferenceForCwd('/work/中文工作区')
+    // Removing metadata must not change the computed revision
+    rmSync(metadataPath)
+    const withoutMetadata = await memory.readWorkspace(scope)
+    expect(withoutMetadata.revision).toBe(created.revision)
+    // Restore metadata via commitWorkspace with cwd
+    const updated = await memory.commitWorkspace({
+      scope,
+      expectedRevision: created.revision,
+      changes: [{ action: 'put', record: {
+        name: 'alpha',
+        description: 'Updated note.',
+        type: 'project',
+        content: 'Alpha v2.\n',
+      } }],
+    })
+    expect(existsSync(metadataPath)).toBe(true)
+
+    // Browser-side edit (no cwd) must preserve metadata
+    const afterBrowserEdit = await memory.commitWorkspaceById({
+      workspaceId: ref.workspaceId,
+      expectedRevision: updated.revision,
+      changes: [{ action: 'put', record: {
+        name: 'beta',
+        description: 'Second note.',
+        type: 'feedback',
+        content: 'Beta.\n',
+      } }],
+    })
+    expect(memory.readWorkspaceById(ref.workspaceId)?.displayName).toBe('中文工作区')
+
+    // Clearing all records through Browser-side delete must still preserve metadata
+    const afterClear = await memory.commitWorkspaceById({
+      workspaceId: ref.workspaceId,
+      expectedRevision: afterBrowserEdit!.revision,
+      changes: [
+        { action: 'delete', name: 'alpha' },
+        { action: 'delete', name: 'beta' },
+      ],
+    })
+    expect(afterClear).toBeDefined()
+    expect(memory.readWorkspaceById(ref.workspaceId)).toMatchObject({
+      displayName: '中文工作区',
+      recordCount: 0,
+      records: [],
+    })
+    expect(existsSync(metadataPath)).toBe(true)
+  })
+
+  it('falls back safely when legacy directories lack metadata or have corrupted metadata', async () => {
+    const memory = store()
+    memory.initialize()
+    const legacyScope = memory.scopeForCwd('/work/07-工作区')
+    const corruptScope = memory.scopeForCwd('/work/工作区1')
+
+    for (const scope of [legacyScope, corruptScope]) {
+      mkdirSync(scope.directory, { recursive: true })
+      writeFileSync(join(scope.directory, 'MEMORY.md'), '<!-- Generated by dsh-memory. Do not edit directly. -->\n', 'utf8')
+    }
+    writeFileSync(join(corruptScope.directory, '.workspace.json'), '{not-json', 'utf8')
+
+    expect(memory.readWorkspaceById(memory.workspaceReferenceForCwd('/work/07-工作区').workspaceId)?.displayName)
+      .toBe('07')
+    expect(memory.readWorkspaceById(memory.workspaceReferenceForCwd('/work/工作区1').workspaceId)?.displayName)
+      .toBe('1')
+
+    // Invalid displayName content (multiline / empty) also falls back safely
+    writeFileSync(join(corruptScope.directory, '.workspace.json'), JSON.stringify({ displayName: 'bad\nname' }), 'utf8')
+    expect(memory.readWorkspaceById(memory.workspaceReferenceForCwd('/work/工作区1').workspaceId)?.displayName)
+      .toBe('1')
+    writeFileSync(join(corruptScope.directory, '.workspace.json'), JSON.stringify({ displayName: '   ' }), 'utf8')
+    expect(memory.readWorkspaceById(memory.workspaceReferenceForCwd('/work/工作区1').workspaceId)?.displayName)
+      .toBe('1')
+  })
+
+  it('backfills missing metadata for existing legacy directories on read without creating absent directories', () => {
+    const memory = store()
+    memory.initialize()
+    const existingScope = memory.scopeForCwd('/work/老项目目录')
+    const absentScope = memory.scopeForCwd('/work/未建目录项目')
+
+    mkdirSync(existingScope.directory, { recursive: true })
+    writeFileSync(join(existingScope.directory, 'MEMORY.md'), '<!-- Generated by dsh-memory. Do not edit directly. -->\n', 'utf8')
+    expect(existsSync(join(existingScope.directory, '.workspace.json'))).toBe(false)
+
+    memory.renderContextSnapshot('/work/老项目目录')
+    memory.renderContextSnapshot('/work/未建目录项目')
+
+    expect(existsSync(join(existingScope.directory, '.workspace.json'))).toBe(true)
+    expect(memory.listWorkspaces().workspaces).toMatchObject([{ displayName: '老项目目录' }])
+    expect(existsSync(absentScope.directory)).toBe(false)
+  })
+
+  it('self-heals corrupted metadata on sync and no-op commitWorkspace, and keeps same-named Workspaces distinct', async () => {
+    const memory = store()
+    memory.initialize()
+    const firstScope = memory.scopeForCwd('/work/team-a/工作区')
+    const secondScope = memory.scopeForCwd('/work/team-b/工作区')
+    const record = {
+      name: 'shared-note',
+      description: 'Same-named workspace note.',
+      type: 'project' as const,
+      content: 'Content.\n',
+    }
+
+    const firstEmpty = await memory.readWorkspace(firstScope)
+    const firstCommitted = await memory.commitWorkspace({
+      scope: firstScope,
+      expectedRevision: firstEmpty.revision,
+      changes: [{ action: 'put', record }],
+    })
+    const secondEmpty = await memory.readWorkspace(secondScope)
+    await memory.commitWorkspace({
+      scope: secondScope,
+      expectedRevision: secondEmpty.revision,
+      changes: [{ action: 'put', record }],
+    })
+
+    // Corrupt first workspace metadata and verify no-op commitWorkspace self-heals it
+    const firstMetadata = join(firstScope.directory, '.workspace.json')
+    writeFileSync(firstMetadata, '{corrupted', 'utf8')
+    expect(memory.readWorkspaceById(memory.workspaceReferenceForCwd('/work/team-a/工作区').workspaceId)?.displayName)
+      .toBe('workspace')
+    const noopResult = await memory.commitWorkspace({
+      scope: firstScope,
+      expectedRevision: firstCommitted.revision,
+      changes: [{ action: 'put', record }],
+    })
+    expect(noopResult.revision).toBe(firstCommitted.revision)
+    expect(memory.readWorkspaceById(memory.workspaceReferenceForCwd('/work/team-a/工作区').workspaceId)?.displayName)
+      .toBe('工作区')
+
+    // Corrupt second workspace metadata and verify syncWorkspaceMetadata self-heals it
+    const secondMetadata = join(secondScope.directory, '.workspace.json')
+    writeFileSync(secondMetadata, JSON.stringify({ displayName: 'bad\nname' }), 'utf8')
+    expect(memory.readWorkspaceById(memory.workspaceReferenceForCwd('/work/team-b/工作区').workspaceId)?.displayName)
+      .toBe('workspace')
+    memory.syncWorkspaceMetadata('/work/team-b/工作区')
+    expect(memory.readWorkspaceById(memory.workspaceReferenceForCwd('/work/team-b/工作区').workspaceId)?.displayName)
+      .toBe('工作区')
+
+    // Invalid cwd passed to syncWorkspaceMetadata must never throw
+    expect(() => memory.syncWorkspaceMetadata('relative/path')).not.toThrow()
+
+    // Two same-named workspaces from different parents stay distinct and stably ordered
+    const listed = memory.listWorkspaces().workspaces
+    expect(listed).toHaveLength(2)
+    expect(listed.map(entry => entry.displayName)).toEqual(['工作区', '工作区'])
+    expect(new Set(listed.map(entry => entry.workspaceId)).size).toBe(2)
   })
 })

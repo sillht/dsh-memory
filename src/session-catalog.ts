@@ -51,11 +51,13 @@ export class SessionCatalog {
     const latestReceipts = this.receipts?.latestBySourceSessions(new Map(
       unique.map(snapshot => [snapshot.header.id, snapshot.revision]),
     ))
+    const workspaceRefs = new Map<string, ReturnType<MarkdownMemoryStore['workspaceReferenceForCwd']> | undefined>()
     const sessions = unique
       .map(snapshot => this.classify(
         snapshot,
         secondById,
         duplicateFirstIds,
+        workspaceRefs,
         latestReceipts?.get(snapshot.header.id),
         this.readTitle(snapshot),
       ))
@@ -67,10 +69,11 @@ export class SessionCatalog {
     snapshot: MemorySessionSnapshot,
     secondById: ReadonlyMap<string, readonly MemorySessionSnapshot[]>,
     duplicateFirstIds: ReadonlySet<string>,
+    workspaceRefs: Map<string, ReturnType<MarkdownMemoryStore['workspaceReferenceForCwd']> | undefined>,
     latestReceipt?: ConsolidationReceipt,
     title: string | null = null,
   ): SessionSummary {
-    const workspace = workspaceReference(this.store, snapshot.header.cwd)
+    const workspace = cachedWorkspaceReference(this.store, snapshot.header.cwd, workspaceRefs)
     const base = {
       sessionId: snapshot.header.id,
       title,
@@ -180,13 +183,27 @@ export class SessionCatalog {
   }
 }
 
+function cachedWorkspaceReference(
+  store: MarkdownMemoryStore,
+  cwd: string | undefined,
+  cache: Map<string, ReturnType<MarkdownMemoryStore['workspaceReferenceForCwd']> | undefined>,
+): ReturnType<MarkdownMemoryStore['workspaceReferenceForCwd']> | undefined {
+  if (cwd === undefined) return
+  if (cache.has(cwd)) return cache.get(cwd)
+  const resolved = workspaceReference(store, cwd)
+  cache.set(cwd, resolved)
+  return resolved
+}
+
 function workspaceReference(
   store: MarkdownMemoryStore,
   cwd?: string,
 ): ReturnType<MarkdownMemoryStore['workspaceReferenceForCwd']> | undefined {
   if (cwd === undefined) return
   try {
-    return store.workspaceReferenceForCwd(cwd)
+    const reference = store.workspaceReferenceForCwd(cwd)
+    store.syncWorkspaceMetadata(cwd)
+    return reference
   } catch {
     return
   }
