@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -345,6 +345,121 @@ describe('Host Cordis composition', () => {
       scope: 'workspace',
       change_count: 1,
     })
+    await fiber.dispose()
+  })
+
+  it('keeps non-ASCII Workspace display names consistent across workspaces and sessions RPC endpoints', async () => {
+    isolatedHome()
+    const ctx = new Context()
+    const workspaceCwd = '/secret-parent/工作区 07'
+    let rpcHandler: ((method: string, payload: unknown, signal: AbortSignal) => Promise<MemoryRpcResult<unknown>>) | undefined
+
+    ctx.provide('systemPrompt', {
+      addSection() { return () => {} },
+    })
+    ctx.provide('context', {
+      addProvider() { return () => {} },
+    })
+    ctx.provide('tools', {
+      register() { return () => {} },
+    })
+    ctx.provide('connection', {
+      rpc: {
+        handle(_channel: string, handler: (method: string, payload: unknown, signal: AbortSignal) => Promise<MemoryRpcResult<unknown>>) {
+          rpcHandler = handler
+          return async () => undefined
+        },
+      },
+    })
+    ctx.provide('sessionPersistence', {
+      async inspect(id: string) {
+        return { meta: { id, createdAt: 100, cwd: workspaceCwd }, events: [] }
+      },
+      async listSnapshots() {
+        return [{ header: { id: 'session-cn', createdAt: 100, cwd: workspaceCwd }, revision: 'source:cn' }]
+      },
+    })
+    ctx.provide('sessions', { async flush() { return true } })
+    ctx.provide('agents', {
+      get() { return undefined },
+    })
+    ctx.provide('llm', {
+      listProviders() { return [{ id: 'deepseek-official', name: 'DeepSeek' }] },
+      async listModels(provider: string) {
+        return [{ provider, id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', inputModalities: ['text'] }]
+      },
+      async resolveModelInfo(provider: string, model: string) {
+        return { provider, id: model, name: model, defaultMaxTokens: 16_384 }
+      },
+    })
+
+    const fiber = ctx.plugin({ inject, apply })
+    await fiber.await()
+
+    const memory = ctx.get('memoryStore') as MarkdownMemoryStore
+    const scope = memory.scopeForCwd(workspaceCwd)
+    const empty = await memory.readWorkspace(scope)
+    await memory.commitWorkspace({
+      scope,
+      expectedRevision: empty.revision,
+      changes: [{ action: 'put', record: {
+        name: 'cn-note',
+        description: 'Saved in Chinese workspace.',
+        type: 'project',
+        content: 'Content.\n',
+      } }],
+    })
+
+    const signal = new AbortController().signal
+    const workspacesList = await rpcHandler?.('workspaces/list', {}, signal)
+    const sessionsList = await rpcHandler?.('sessions/list', {}, signal)
+    expect(workspacesList).toMatchObject({
+      ok: true,
+      value: { workspaces: [{ displayName: '工作区 07', recordCount: 1 }] },
+    })
+    if (workspacesList?.ok !== true) throw new Error('expected workspaces/list ok')
+    const workspaceId = (workspacesList.value as { workspaces: Array<{ workspaceId: string }> }).workspaces[0]!.workspaceId
+    expect(sessionsList).toMatchObject({
+      ok: true,
+      value: {
+        sessions: [{ sessionId: 'session-cn', workspaceId, workspaceName: '工作区 07' }],
+      },
+    })
+    const serializedWorkspaces = JSON.stringify(workspacesList)
+    expect(serializedWorkspaces).not.toContain(scope.cwd)
+    expect(serializedWorkspaces).not.toContain(JSON.stringify(scope.cwd).slice(1, -1))
+    expect(serializedWorkspaces).not.toContain(scope.key)
+    expect(serializedWorkspaces).not.toContain('secret-parent')
+
+    const readBefore = await rpcHandler?.('workspace/read', { workspaceId }, signal)
+    if (readBefore?.ok !== true) throw new Error('expected workspace/read ok')
+    const revision = (readBefore.value as { revision: string }).revision
+
+    // Browser RPC edit preserves Chinese displayName
+    const committed = await rpcHandler?.('workspace/commit', {
+      workspaceId,
+      expectedRevision: revision,
+      changes: [{ action: 'delete', name: 'cn-note' }],
+    }, signal)
+    expect(committed).toMatchObject({ ok: true, value: { status: 'committed' } })
+    const readAfter = await rpcHandler?.('workspace/read', { workspaceId }, signal)
+    expect(readAfter).toMatchObject({
+      ok: true,
+      value: { displayName: '工作区 07', recordCount: 0 },
+    })
+
+    // Simulate legacy directory missing .workspace.json, then verify sessions/list backfills it
+    const metadataPath = join(scope.directory, '.workspace.json')
+    rmSync(metadataPath)
+    expect(existsSync(metadataPath)).toBe(false)
+    await rpcHandler?.('sessions/list', {}, signal)
+    expect(existsSync(metadataPath)).toBe(true)
+    const workspacesAfterBackfill = await rpcHandler?.('workspaces/list', {}, signal)
+    expect(workspacesAfterBackfill).toMatchObject({
+      ok: true,
+      value: { workspaces: [{ workspaceId, displayName: '工作区 07' }] },
+    })
+
     await fiber.dispose()
   })
 })
