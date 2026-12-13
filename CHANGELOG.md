@@ -1,6 +1,6 @@
 # 变更日志（Changelog）
 
-本文档记录 `@sillht/dsh-memory` 基于原版 [hr98w/dsh-memory](https://github.com/hr98w/dsh-memory)（v0.1.5）所做的全部二次开发、问题修复与架构演进。
+本文档记录 **DSH Memory Lite**（`@sillht/dsh-memory-lite`，原 `@sillht/dsh-memory`）基于原版 [hr98w/dsh-memory](https://github.com/hr98w/dsh-memory)（v0.1.5）所做的全部二次开发、问题修复与架构演进。
 
 写作原则：**既记“改了什么”，也记“为什么改、改在哪个文件、带来什么效果”**，方便后续回溯与学习。
 
@@ -8,7 +8,7 @@
 
 ## 一、与原版 `hr98w/dsh-memory` 的核心差异总览
 
-| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory` (v1.3.4) |
+| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory-lite` (v1.4.0) |
 | --- | --- | --- |
 | **全局记忆安全** | 离线会话整理可以修改 `GLOBAL.md`（容易把单项目细节污染到全局） | **三层物理锁死**（提示词 + 工具 Schema + Host 校验），离线整理只改当前工作区，全局记忆仅支持在插件设置页手动编辑，或对话中由用户明确指令触发 `memory_update` 修改 |
 | **提示词结构** | 英文提示词，底层协议与偏好混写 | **双层解耦中文提示词**：底层协议（勿改）与用户偏好（可自由调整）分离，中文优先并强调沉淀踩坑经验 |
@@ -21,6 +21,20 @@
 ---
 
 ## 二、版本详细变更记录
+
+### [1.4.0] - 2026-12-13（更名为 DSH Memory Lite、全新扁平 Logo、全仓文档同频与 npm 发布就绪）
+
+> 关联单据：[Issue #25](https://github.com/sillht/dsh-memory-lite/issues/25)
+
+- **为什么要改**：
+  1. 插件长期演进后已形成鲜明的「轻量化本地 Markdown 文件记忆」定位（无向量库/无图谱、无痕后台整理、极简主题自适应 UI），更名为 **DSH Memory Lite**（`@sillht/dsh-memory-lite`）以清晰区分上游与重型记忆方案，并准备发布至 npm；
+  2. 原 README 过于冗长且保留旧 Logo、截图与上游评测图，同时 `docs/` 下部分历史文档仍残留旧包名与早期分栏/双作用域整理等过时描述。
+- **具体改动**：
+  1. **包名与配置同步**（`package.json`、`cordis.patch.yml`、`tsdown.config.ts`、`LICENSE`）：包名由 `@sillht/dsh-memory` 更名为 `@sillht/dsh-memory-lite`，`keywords` 补齐 `"dsh-plugin"`，同步浏览器模块加载器 ID、仓库链接并追加 MIT 二次开发版权声明（保留原 `Copyright (c) 2026 hr98w`）；内部 `~/.dsh/memory` 目录、`/memory` RPC 通道、`memory_update` 工具与设置页「记忆」导航保持完全兼容。
+  2. **全新轻量化扁平 Logo**（新增 `docs/assets/dsh-memory-lite-logo.svg`）：替换旧版 Logo 为原创白底蓝扁平「轻羽便签」SVG。
+  3. **中英文 README 精简重构与 `docs/` 全仓同频**（`README.md`、`README.en.md`、`docs/architecture.md`、`docs/design.md`、`docs/development.md`、`docs/roadmap.md`）：收敛 README 为 6 大核心板块，补充原作者致谢、提示词重构说明、全局记忆不做后台整理的决策理由、会话可整理时机说明及 `v1.4.0` 真实数据目录结构；同步清理 `docs/` 中沿用旧版本的过时表述。
+
+---
 
 ### [1.3.4] - 2026-12-13（原生 LLM 真·无痕整理、对话内整理精准判定与失败态指引闭环）
 

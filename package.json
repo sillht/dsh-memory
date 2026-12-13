@@ -1,18 +1,19 @@
 {
-  "name": "@sillht/dsh-memory",
-  "version": "1.3.4",
-  "description": "Claude Code- and Codex-inspired long-term memory for DeepSeek Harness",
+  "name": "@sillht/dsh-memory-lite",
+  "version": "1.4.0",
+  "description": "Lightweight, transparent, local-Markdown memory plugin for DeepSeek Harness",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sillht/dsh-memory.git"
+    "url": "git+https://github.com/sillht/dsh-memory-lite.git"
   },
-  "homepage": "https://github.com/sillht/dsh-memory#readme",
+  "homepage": "https://github.com/sillht/dsh-memory-lite#readme",
   "bugs": {
-    "url": "https://github.com/sillht/dsh-memory/issues"
+    "url": "https://github.com/sillht/dsh-memory-lite/issues"
   },
   "keywords": [
     "deepseek-harness",
     "dsh",
+    "dsh-plugin",
     "memory",
     "local-first",
     "markdown",
