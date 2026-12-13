@@ -38,7 +38,7 @@
 
 ### [1.3.4] - 2026-12-13（原生 LLM 真·无痕整理、对话内整理精准判定与失败态指引闭环）
 
-> 关联单据：[Issue #21](https://github.com/sillht/dsh-memory/issues/21) · [Issue #22](https://github.com/sillht/dsh-memory/issues/22) · [Issue #23](https://github.com/sillht/dsh-memory/issues/23)
+> 关联单据：[Issue #21](https://github.com/sillht/dsh-memory-lite/issues/21) · [Issue #22](https://github.com/sillht/dsh-memory-lite/issues/22) · [Issue #23](https://github.com/sillht/dsh-memory-lite/issues/23)
 
 - **为什么要改**：
   1. 旧版无痕模式仍通过 `agents.create()` 创建顶层临时会话并落到未注册的 `consolidator-workspace`，导致 DSH 侧栏冒出/滞留「未分组」分组；同时 DSH `dsh-session-projection-cache` 在 `session/disposed` 时会异步回写，导致同步清理后磁盘仍残留 `session-memory-review-*.json`；
@@ -53,7 +53,7 @@
 
 ### [1.3.3] - 2026-12-13（设置页 UI 全面重构与 DSH 主题变量对齐）
 
-> 关联单据：[Issue #19](https://github.com/sillht/dsh-memory/issues/19)
+> 关联单据：[Issue #19](https://github.com/sillht/dsh-memory-lite/issues/19)
 
 - **为什么要改**：旧版设置页硬编码紫蓝主色与半透明灰底，采用宽屏分栏卡片和悬浮阴影，在 DSH 窄设置弹窗与 Everforest 等自定义主题下显得突兀且视觉杂乱。
 - **具体改动**：
@@ -65,7 +65,7 @@
 
 ### [1.3.2] - 2026-12-13（工作区记忆支持默认折叠与按需展开编辑）
 
-> 关联单据：[Issue #17](https://github.com/sillht/dsh-memory/issues/17) · [PR #18](https://github.com/sillht/dsh-memory/pull/18)
+> 关联单据：[Issue #17](https://github.com/sillht/dsh-memory-lite/issues/17) · [PR #18](https://github.com/sillht/dsh-memory-lite/pull/18)
 
 - **为什么要改**：工作区记忆条目增多后，设置页中「派生索引（`MEMORY.md`）」与每条「记忆记录」默认全部展开会拉长页面，翻找特定主题很费力。
 - **具体改动**：
@@ -76,7 +76,7 @@
 
 ### [1.3.1] - 2026-12-13（适配 DSH 0.3.0、冷标题修复与非顶层会话过滤）
 
-> 关联单据：[Issue #14](https://github.com/sillht/dsh-memory/issues/14) · [PR #16](https://github.com/sillht/dsh-memory/pull/16)
+> 关联单据：[Issue #14](https://github.com/sillht/dsh-memory-lite/issues/14) · [PR #16](https://github.com/sillht/dsh-memory-lite/pull/16)
 >
 > **Breaking Change**：本版本起最低要求 DSH `0.3.0-rc.1`（不再兼容 DSH `0.2.x`）。
 
@@ -95,7 +95,7 @@
 
 ### [1.2.2] - 2026-12-09（中文工作区名、安全阀与提示词契约对齐）
 
-> 关联单据：[Issue #7](https://github.com/sillht/dsh-memory/issues/7) · [PR #8](https://github.com/sillht/dsh-memory/pull/8) · [Issue #10](https://github.com/sillht/dsh-memory/issues/10) · [Issue #9](https://github.com/sillht/dsh-memory/issues/9) · [PR #13](https://github.com/sillht/dsh-memory/pull/13)
+> 关联单据：[Issue #7](https://github.com/sillht/dsh-memory-lite/issues/7) · [PR #8](https://github.com/sillht/dsh-memory-lite/pull/8) · [Issue #10](https://github.com/sillht/dsh-memory-lite/issues/10) · [Issue #9](https://github.com/sillht/dsh-memory-lite/issues/9) · [PR #13](https://github.com/sillht/dsh-memory-lite/pull/13)
 
 - **为什么要改**：
   1. 中文或含空格的工作区目录名此前在设置页会被截断成 `workspace` / `1`，难以辨认；
@@ -111,7 +111,7 @@
 
 ### [1.2.1] - 2026-12-07（防御性加固）
 
-> 关联单据：[Issue #2](https://github.com/sillht/dsh-memory/issues/2) · [PR #3](https://github.com/sillht/dsh-memory/pull/3)
+> 关联单据：[Issue #2](https://github.com/sillht/dsh-memory-lite/issues/2) · [PR #3](https://github.com/sillht/dsh-memory-lite/pull/3)
 
 - **为什么要改**：排查发现当外部脚本或异常操作误删会话日志、写坏单条回执或配置时，插件会直接抛裸系统错误，甚至导致整个「会话整理」列表打不开。
 - **具体改动**：
@@ -177,7 +177,7 @@
 
 ### [0.1.5-fork] - 2026-12-05 ~ 2026-12-06（第一阶段二次优化基线）
 
-> 关联单据：[PR #1](https://github.com/sillht/dsh-memory/pull/1) · 提交 `2506dbb`、`b03d68a`、`261bf7a`、`ebb51cc`、`a37fe99`、`dc9a48f`、`c1c2ee5`、`15fc6d8`
+> 关联单据：[PR #1](https://github.com/sillht/dsh-memory-lite/pull/1) · 提交 `2506dbb`、`b03d68a`、`261bf7a`、`ebb51cc`、`a37fe99`、`dc9a48f`、`c1c2ee5`、`15fc6d8`
 
 - **包名与环境基线**：包名调整为 `@sillht/dsh-memory`（`c1c2ee5`）；修复 17 项 Windows 路径测试兼容问题（`2506dbb`）。
 - **双层解耦中文提示词 & 模板净化**（`b03d68a`）：
@@ -185,7 +185,7 @@
   - 删除 `GLOBAL.md` 默认模板里易诱导越权写入的 `## General Tips`（`src/memory-store.ts`）；
   - 升级 `CONSOLIDATOR_VERSION` 至 `m3-workspace-only-zh-v6`（`src/session-consolidator.ts`）。
 - **三层物理锁死“离线整理不改全局记忆”**（`261bf7a`）：
-  - 从提示词、工具 Schema（`src/consolidation-worker.ts`）和 Host 校验器（`src/consolidation-proposal.ts`）三层禁止 `replace-global`，仅保留历史回执只读兼容（技术债见 [Issue #5](https://github.com/sillht/dsh-memory/issues/5)）。
+  - 从提示词、工具 Schema（`src/consolidation-worker.ts`）和 Host 校验器（`src/consolidation-proposal.ts`）三层禁止 `replace-global`，仅保留历史回执只读兼容（技术债见 [Issue #5](https://github.com/sillht/dsh-memory-lite/issues/5)）。
 - **证据投影增强与上限放宽**（`ebb51cc`）：
   - 失败工具保留脱敏并截断至末尾 300 字的 `errorSummary`（含 `Error` 实例兼容），方便提炼踩坑经验；
   - 超长纯文本（>6 KiB）自动折叠为头尾各 2 KiB + 省略标记；

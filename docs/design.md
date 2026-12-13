@@ -1,24 +1,22 @@
 # DSH Memory Lite 设计
 
-本文只记录稳定的产品规则和第一版边界。已经实现的代码结构见 [architecture.md](architecture.md)，下一步工作见 [roadmap.md](roadmap.md)，命令与验证见 [development.md](development.md)。
+本文只记录 **DSH Memory Lite**（`@sillht/dsh-memory-lite`）稳定的产品规则与能力边界。已经实现的代码结构见 [architecture.md](architecture.md)，演进里程碑见 [roadmap.md](roadmap.md)，命令与验证见 [development.md](development.md)。
 
 ## 1. 定位
 
-`dsh-memory` 是 DeepSeek Harness 的本地优先 Memory Learning Runtime。它以历史 Session 为证据，帮助 Agent 持续新增、修正、合并和淘汰长期记忆，但不依赖外部记忆服务。
-
-“自进化”首先指记忆内容随证据演进。读取、合并、淘汰和评估策略由开发者维护；自动修改策略或插件代码不是第一版目标。
+**DSH Memory Lite** 是面向 DeepSeek Harness 的**轻量化、本地优先 Markdown 记忆插件**。它以可读、可编辑的本机文件沉淀跨会话事实与经验，并支持从历史 Session 中无痕提炼工作区记忆，不依赖任何外部数据库或向量服务。
 
 设计原则：
 
-- 本地 Markdown 即可完整工作；
+- 本地 Markdown 即可完整工作，无黑盒存储；
 - Session 是学习证据，不是第二份长期记忆；
 - Agent 判断语义，Host 保证安全提交；
-- 先保证透明、可回放和可评估，再增加复杂检索；
-- 实现可以小，职责边界必须支持后续迭代。
+- 优先保证透明、轻量与可维护，不盲目堆叠重型检索；
+- 实现克制，职责边界清晰。
 
 ## 2. Scope 与文件布局
 
-第一版只有两个持久 scope：
+插件维护两个持久 scope：
 
 | Scope | 内容 | 自动读取 |
 |---|---|---|
@@ -48,7 +46,7 @@ $DSH_HOME/memory/
 
 Workspace key 由 `path.resolve(cwd)` 的 basename slug 和路径 SHA-256 前 16 位组成。它不调用 `realpath`，所以 symlink 别名和移动后的目录属于新 Workspace；迁移与合并留给后续能力。
 
-模型只获得 Global 和当前 Workspace 的路径。第一版不披露或主动搜索其他 Workspace。普通文件工具下的这条规则是 Prompt policy，不是敌对输入下的文件权限隔离；所有写入仍由 Host 强制限定 scope。
+模型只获得 Global 和当前 Workspace 的路径，不披露或主动搜索其他 Workspace。普通文件工具下的这条规则是 Prompt policy，不是敌对输入下的文件权限隔离；所有写入仍由 Host 强制限定 scope。
 
 ## 3. Workspace 记忆格式
 
@@ -109,7 +107,7 @@ Agent 根据请求和索引，使用 DSH 已有 `read/grep/glob` 打开少量相
 
 不提供 `memory_recall`。文件式 Agentic Search 保持过程透明，并让读取工具与结果自然进入 Session 日志。如果未来实证表明普通文件搜索无法承担数据规模或语义检索，再重新设计专属能力。
 
-Host local filesystem 是第一版支持环境。远程或 E2B 执行环境若看不到 Host memory root，应明确报不支持；未来通过只读虚拟挂载解决，而不是假装搜索结果为空。
+当前支持的运行环境为 Host 本地文件系统。远程或 E2B 执行环境若看不到 Host memory root，应明确报不支持；未来可通过只读虚拟挂载解决，而不是假装搜索结果为空。
 
 ## 6. 在线写入
 
@@ -120,7 +118,7 @@ Agent 可以在以下情况调用 `memory_update`：
 
 写入前先搜索已有内容。同一事实已经存在时更新，语义重复时跳过，错误内容应修正或删除。scope 不确定时留在当前 Workspace 或不写，不能宽松提升为 Global。
 
-第一版 mutation：
+支持的在线 mutation：
 
 | Action | 作用 |
 |---|---|
@@ -133,7 +131,7 @@ Agent 可以在以下情况调用 `memory_update`：
 
 ## 7. Session 整理
 
-Session 整理是第一版核心闭环。它的目标是从一个已经持久化、当前不 live 且带合法 cwd 的 Session 中生成来源 Workspace 的候选变化（Global 记忆仅支持在插件设置页手动编辑或在对话内通过 `memory_update` 显式修改，不在离线整理中自动改动）。
+Session 整理是离线沉淀工作区记忆的核心闭环。它的目标是从一个已经持久化、当前不 live 且带合法 cwd 的顶层 Session 中生成来源 Workspace 的候选变化（Global 记忆变动少且注入所有新会话，明确不做后台自动整理，仅支持在插件设置页手动编辑或在对话内通过 `memory_update` 显式修改）。
 
 流程：
 
@@ -190,35 +188,35 @@ Browser 与 Host 是两个 Cordis tree。Browser 只能通过 `/memory` Connecti
 | `global/read` / `global/replace` | Global 读取与 CAS 保存 |
 | `workspaces/list` | Workspace 摘要列表 |
 | `workspace/read` / `workspace/commit` | 读取和批量提交一个 Workspace |
-| `sessions/list` / `sessions/consolidate` | 列出可整理 Session 并触发一次整理 |
+| `sessions/list` / `sessions/consolidate` | 列出可整理 Session 并触发一次整理（支持可选 `forceInChat` 强制重整） |
 | `sessions/skip` / `sessions/unskip` | 忽略或撤销忽略当前 revision 的 Session（零模型调用） |
 | `models/read` / `models/select` | 投影 DSH 活跃模型目录，并以 CAS 保存整理模型、Debug 开关与审计会话开关 |
 
-Host 与 Browser 都必须解析 wire value。Browser 只提交 opaque Workspace id 或 Session id，Host 解析权威 scope。v0.1 不轮询也不推送 memory-change；用户打开页面、切换页面、完成操作或点击 Refresh 时重新读取。
+Host 与 Browser 都必须解析 wire value。Browser 只提交 opaque Workspace id 或 Session id，Host 解析权威 scope。页面不轮询也不推送 memory-change；用户打开页面、切换页面、完成操作或点击 Refresh 时重新读取。
 
 Session 标题是 DSH Session 日志中最新 `session/title` 事件的派生视图，不从普通 user/assistant message 猜测。列表只读取实时或持久化投影，不为标题加载完整历史；没有可用投影时显示“未命名会话”。Workspace 导航以 opaque id 区分同名目录，并把无法安全解析归属的 Session 留在“未归属”分组中。
 
 ## 9. 合并、访问与淘汰
 
-第一版合并最低要求：搜索已有内容、优先更新、删除错误事实、保留适用条件，并始终重建索引。
+当前合并最低要求：搜索已有内容、优先更新、删除错误事实、保留适用条件，并始终重建索引。
 
 访问记录与自动淘汰暂缓，且不提前把 `accessCount`、`lastAccessed` 或 importance 塞进权威 frontmatter。后续应先从 Session 工具事件评估哪些信号真正有用，再决定是否维护独立 usage ledger。
 
 淘汰不能只依据低频访问。应综合内容是否过期、是否被权威仓库信息取代、是否重复、来源是否仍可验证，以及用户是否要求保留。归档、降级、删除与恢复机制需要独立设计。
 
-## 10. 第一版边界
+## 10. 当前能力边界
 
 包含：
 
-- 单 npm Bundle，包含 Host、Browser、Markdown Store 和 Consumers；
+- 单 npm Bundle（`@sillht/dsh-memory-lite`），包含 Host、Browser、Markdown Store 和 Consumers；
 - Global/Workspace Markdown、动态 context、Agentic Search 和 scope 受限写入；
-- Workspace 管理 UI；
-- SessionPersistence 驱动的手动整理与 receipt；
-- Headless/Web 组装验证和模型可见内容回放验证。
+- 主题自适应极简设置页 UI（全局记忆、工作区记忆、会话整理、设置）；
+- 默认无痕的原生 `ctx.llm.prepareCall()` 手动排队整理与 receipt（可选审计模式）；
+- 完整的单元、协议与 Host/Browser 组合测试。
 
-暂缓：
+明确不做 / 暂缓：
 
-- 跨 Workspace 搜索和 Workspace 经验自动提升为 Global；
+- 后台会话整理自动修改 `GLOBAL.md`、跨 Workspace 搜索与子 Agent/侧边会话整理；
 - 数据库、向量库、知识图谱、语义 reranker 和多 Provider 路由；
 - 多设备同步、Documents 管理和自动生成 Skill；
 - Session 自动调度、无人值守批量整理和增量处理（手动点击排队串行整理已支持）；
@@ -227,7 +225,7 @@ Session 标题是 DSH Session 日志中最新 `session/title` 事件的派生视
 
 ## 11. 容量与配置
 
-第一版不为 Global、单条 Workspace 记忆或索引预设未经实测的字节预算。Host 统计 UTF-8 字节供观察，但不静默裁剪。
+当前不为 Global、单条 Workspace 记忆或索引预设未经实测的字节预算。Host 统计 UTF-8 字节供观察，但不静默裁剪。
 
 模型整理使用独立的显式 provider、model、输出 token 上限和端到端超时，不继承当前 Agent 的模型路由。用户从 DSH 已激活的文本模型中选择路由，API key 与 Provider 激活仍由 DSH 管理；插件只在 `settings.yml` 保存 provider/model，不保存凭据。
 

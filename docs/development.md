@@ -85,16 +85,17 @@ dsh web --no-open
 8. 对长 Session，确认 debug 的 `sourceEventBytes`、`evidenceBytes` 和 `workerInputBytes` 明显反映筛选效果；超过 `maxInputBytes`（默认 256 KiB）时显示 `evidence-too-large`，且不会创建 worker Agent；
 9. 确认 `provider-failed` 对应 `agent-error`（其中 `MALFORMED_RESPONSE` / JSON 解析错误会自动重试 1 次），而装配、flush 或 dispose 问题显示为 `internal-error`；
 10. 确认 debug 文件没有 source event、memory/proposal 正文或 API key。
-11. 默认无痕模式下触发整理，确认 DSH 侧边栏**不会**创建 `Memory Consolidation` Workspace，且 `$DSH_HOME/compaction-spine/shadow/` 与 `storages/session_projcache/sessions/` 下不残留对应 worker 目录；随后在设置页开启「保留整理审计会话」并保存，再触发整理，确认此时会创建或复用 `Memory Consolidation` Workspace 并挂接可回放的审计 Session，且该 Workspace 不会出现在 Memory 会话整理列表中。
+11. 默认无痕模式下触发整理，确认不会创建任何临时会话、不会创建 `consolidator-workspace` 目录、DSH 侧边栏**不会**冒出「未分组」或 `Memory Consolidation` Workspace，且 `storages/session_projcache/sessions/` 下不残留对应 worker 文件；随后在设置页开启「保留整理审计会话」并保存，再触发整理，确认此时会创建或复用 `Memory Consolidation` Workspace 并挂接可回放的审计 Session，且该 Workspace 不会出现在 Memory 会话整理列表中。
 12. 选择一个 DSH 声明较低 `defaultMaxTokens` 的模型和一个较高或未知上限的模型分别整理；开启 Debug 时确认 `worker-model-budget-resolved` 的 `effectiveMaxTokens` 前者不超过模型上限，后者不超过插件的 8192 ceiling。
 13. 在 DSH 原生 Session 页面归档一个普通 Session，刷新 Memory 的“会话整理”，确认该 Session 完全消失；直接调用其 `sessions/consolidate` 也应在创建 worker 或调用模型前被拒绝。未归档 Session 仍正常显示。
 14. 在“会话整理”页面连续点击 2–3 个待整理会话，确认只禁用对应行并显示“排队中 #N（点击取消）”与顶部“清空排队 (N)”；点击某个排队项可单独取消；在整理进行中关闭设置面板再重新打开，确认队列仍在后台串行执行并正常完成。
 15. 如需确认多轮修正链路，开启 Debug 后使用会先产生非法 draft 的测试模型；确认同一 attempt 的 `proposalCalls` 增加、非法 draft 得到 rejected 结果，随后合法的 `final=true` proposal 才结束 worker。正常模型可以在一轮内直接完成，不强制产生多轮调用。
 16. 在“会话整理”中选择一个待整理会话，点击“忽略”，确认零模型调用即变为“已忽略”徽章且原聊天记录未被删除；再点击“撤销忽略”，确认立即恢复为可整理状态并重新展示“忽略”与“整理会话”按钮。
-17. 在 DSH 对话中让 Agent 调用 `memory_update`（`update_workspace`）写入工作区记忆，待会话结束后刷新“会话整理”，确认自动显示“对话内已整理”徽章并隐藏操作按钮；若随后继续在该会话中追问导致 `sourceRevision` 变化，确认重新恢复为可整理状态。
+17. 在 DSH 对话中让 Agent 调用 `memory_update`（`update_workspace`）写入工作区记忆且之后无新用户消息，待会话释放后刷新“会话整理”，确认自动显示“对话内已整理”徽章并保留“重新整理”按钮（点击可传入 `forceInChat: true` 触发离线重整）；若最后一次成功的工作区 `memory_update` 之后还有新的用户追问，确认不会被误标为“对话内已整理”。
 18. 触发一次会话整理，确认不会修改 `GLOBAL.md`，仅更新对应工作区记忆；且失败工具报错若含 `data.error`，整理证据会保留脱敏后的末尾 ≤300 字符摘要。
 19. 在 DSH `0.3.0-rc.1+` 上重启后打开「会话整理」，确认冷会话标题正常显示而非全员「未命名会话」；新建子 Agent 会话和侧边对话，确认均被自动排除；对主线会话执行 Fork 后确认保留在列表中并带有「分叉」标签。
 20. 打开「工作区记忆」，确认「派生索引」与每条「记忆记录」默认折叠为单行摘要；点击条目标题栏可单独展开编辑，点击「全部展开 / 全部折叠」可一键切换，点击「新增记录」自动展开新卡片，切换工作区后重置为默认折叠。
+21. 触发一次超 256 KiB（`evidence-too-large`）、超时（`timeout`）或模型调用失败（`provider-failed`）的整理后离开设置页再返回，确认会话卡片持久化展示对应的状态徽章与操作指引，且超长会话突出「忽略」操作。
 
 Host entry 受 Node ESM module cache 影响，修改后必须重启 Web。Client bundle 变更需要重建、重新安装并刷新页面。
 
