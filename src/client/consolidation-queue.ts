@@ -2,8 +2,16 @@
 
 import type { SessionConsolidateResponse } from '../protocol.ts'
 
+export interface ConsolidationEnqueueOptions {
+  readonly forceInChat?: boolean
+}
+
 export interface ConsolidationQueueRunner {
-  consolidateSession(sessionId: string): Promise<SessionConsolidateResponse>
+  consolidateSession(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: ConsolidationEnqueueOptions,
+  ): Promise<SessionConsolidateResponse>
 }
 
 export interface ConsolidationQueueSnapshot {
@@ -18,6 +26,7 @@ export interface ConsolidationQueueSnapshot {
 export class ConsolidationQueue {
   private activeSessionId: string | undefined
   private queuedSessionIds: string[] = []
+  private readonly queuedOptions = new Map<string, ConsolidationEnqueueOptions>()
   private results: Record<string, SessionConsolidateResponse> = {}
   private errors: Record<string, string> = {}
   private completedCount = 0
@@ -38,12 +47,14 @@ export class ConsolidationQueue {
     }
   }
 
-  enqueue(sessionId: string): boolean {
+  enqueue(sessionId: string, options?: ConsolidationEnqueueOptions): boolean {
     if (this.activeSessionId === sessionId || this.queuedSessionIds.includes(sessionId)) {
       return false
     }
     delete this.results[sessionId]
     delete this.errors[sessionId]
+    if (options !== undefined) this.queuedOptions.set(sessionId, options)
+    else this.queuedOptions.delete(sessionId)
     this.queuedSessionIds = [...this.queuedSessionIds, sessionId]
     this.emit()
     if (!this.draining) {
@@ -55,6 +66,7 @@ export class ConsolidationQueue {
   dequeue(sessionId: string): boolean {
     const index = this.queuedSessionIds.indexOf(sessionId)
     if (index === -1) return false
+    this.queuedOptions.delete(sessionId)
     this.queuedSessionIds = [
       ...this.queuedSessionIds.slice(0, index),
       ...this.queuedSessionIds.slice(index + 1),
@@ -65,6 +77,7 @@ export class ConsolidationQueue {
 
   clearQueued(): void {
     if (this.queuedSessionIds.length === 0) return
+    this.queuedOptions.clear()
     this.queuedSessionIds = []
     this.emit()
   }
@@ -93,11 +106,13 @@ export class ConsolidationQueue {
       while (this.queuedSessionIds.length > 0) {
         const [nextSessionId, ...rest] = this.queuedSessionIds
         if (nextSessionId === undefined) break
+        const nextOptions = this.queuedOptions.get(nextSessionId)
+        this.queuedOptions.delete(nextSessionId)
         this.queuedSessionIds = rest
         this.activeSessionId = nextSessionId
         this.emit()
         try {
-          const result = await this.runner.consolidateSession(nextSessionId)
+          const result = await this.runner.consolidateSession(nextSessionId, undefined, nextOptions)
           this.results = { ...this.results, [nextSessionId]: result }
         } catch (cause: unknown) {
           this.errors = {

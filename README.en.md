@@ -62,7 +62,7 @@ Instead of introducing a vector database or a separate memory service, `dsh-memo
 | Claude Code-style progressive disclosure | Global memory and the current Workspace index are provided first; detailed Markdown is opened only when relevant |
 | Safe writes & resilience | The Agent and Web UI share the same write path and refuse to overwrite concurrent changes; corrupted settings/receipts and missing session files degrade gracefully without crashing |
 | Codex-style queued consolidation | Selects finished, stable historical Sessions with **click-to-queue serial execution** (cancel/clear queue anytime; continues running after closing Settings); updates source-Workspace memory only (Global is edited manually in Settings or updated via explicit in-chat `memory_update`) and auto-retries once on malformed tool JSON |
-| Stealth consolidation by default | Consolidation runs stealthily without persisting temporary worker sessions, creating a `Memory Consolidation` workspace, or leaving shadow/cache residue; an opt-in "Keep consolidation audit sessions" toggle is available in Settings |
+| Stealth consolidation by default | Consolidation defaults to calling DSH's native `ctx.llm.prepareCall()` directly in memory—creating zero temporary Sessions, zero `consolidator-workspace` directory, zero sidebar "Ungrouped" flicker, and zero `session_projcache` residue (while still using your chosen model in Settings); an opt-in "Keep consolidation audit sessions" toggle is available in Settings |
 | Observability | Every review keeps a compact result record; optional Debug logs capture resolved paths, stages, and error chains without copying conversation bodies or credentials |
 | Bilingual UI | The Memory pages follow the Chinese or English locale selected by DSH Web / Desktop |
 
@@ -149,7 +149,7 @@ Default layout:
 $DSH_HOME/memory/
 ├── GLOBAL.md
 ├── settings.yml
-├── consolidator-workspace/             # dedicated cwd for internal reviews (empty placeholder in stealth mode; not registered as a workspace)
+├── consolidator-workspace/             # dedicated cwd for audit mode only (created on demand when persistWorkerSessions is enabled)
 ├── debug/<review-id>/attempt-<n>.jsonl # written only when Debug is enabled
 ├── reviews/<review-id>.md
 └── workspaces/<workspace-key>/

@@ -6,11 +6,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   CONSOLIDATION_PROPOSAL_TOOL,
   ConsolidationEvidenceTooLargeError,
+  ConsolidationTimeoutError,
   ConsolidationWorkerError,
   ConsolidationProviderError,
   SessionConsolidationWorker,
   renderConsolidationWorkerInput,
   resolveConsolidationWorkerConfig,
+  type ConsolidationDirectLlm,
   type ConsolidationWorkerAgents,
   type ConsolidationPreStepListener,
   type ConsolidationAgentErrorListener,
@@ -508,5 +510,263 @@ describe('SessionConsolidationWorker', () => {
     expect(() => resolveConsolidationWorkerConfig({ maxInputBytes: 0 })).toThrow(/maxInputBytes/)
     expect(() => resolveConsolidationWorkerConfig({ maxSteps: 0 })).toThrow(/maxSteps/)
     expect(() => resolveConsolidationWorkerConfig({ maxSteps: 1.5 })).toThrow(/maxSteps/)
+  })
+
+  it('uses direct ctx.llm.prepareCall in stealth mode without creating any Agent, Session, or workspace directory', async () => {
+    const { input, consolidator } = await inputAndConsolidator()
+    const host = new FakeWorkerHost({ kind: 'missing' })
+    let workspacePrepared = 0
+    const prepareCalls: Array<{ provider: string; model: string; maxTokens?: number }> = []
+    let step = 0
+    const directLlm: ConsolidationDirectLlm = {
+      async prepareCall(config) {
+        prepareCalls.push(config)
+        step += 1
+        const currentStep = step
+        return {
+          config: { provider: config.provider, model: config.model, maxTokens: config.maxTokens },
+          async *stream(options) {
+            expect(options.system).toBeTypeOf('string')
+            expect(Array.isArray(options.tools)).toBe(true)
+            expect(options.purpose).toBe('dsh-memory-consolidation')
+            if (currentStep === 1) {
+              // First turn emits invalid JSON arguments; worker must feed back tool error and let model recover.
+              yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+              yield {
+                type: 'tool-call-delta',
+                index: 0,
+                id: 'call-1',
+                name: CONSOLIDATION_PROPOSAL_TOOL,
+                argumentsDelta: '{ invalid json',
+              }
+              yield { type: 'finish', reason: 'tool-calls' }
+              return
+            }
+            yield {
+              type: 'block-end',
+              index: 0,
+              block: {
+                type: 'tool-call',
+                id: 'call-2',
+                name: CONSOLIDATION_PROPOSAL_TOOL,
+                arguments: JSON.stringify({ final: true, ...validProposal }),
+              },
+            }
+            yield { type: 'finish', reason: 'tool-calls' }
+          },
+        }
+      },
+    }
+
+    const result = await new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      host.sessions,
+      { provider: 'custom-provider', model: 'custom-flash', persistWorkerSessions: false },
+      undefined,
+      {
+        async prepare() {
+          workspacePrepared += 1
+          return { cwd: '/should/not/be/called', attachSession: async () => undefined }
+        },
+      },
+      undefined,
+      undefined,
+      directLlm,
+    ).run(input, 1)
+
+    expect(result.plan.preview.changed).toBe(true)
+    expect(prepareCalls).toEqual([
+      { provider: 'custom-provider', model: 'custom-flash', maxTokens: 8192 },
+      { provider: 'custom-provider', model: 'custom-flash', maxTokens: 8192 },
+    ])
+    expect(host.createOptions).toHaveLength(0)
+    expect(host.flushes).toHaveLength(0)
+    expect(host.disposed).toBe(0)
+    expect(workspacePrepared).toBe(0)
+  })
+
+  it('throws ConsolidationTimeoutError when direct LLM stealth consolidation times out', async () => {
+    const { input, consolidator } = await inputAndConsolidator()
+    const host = new FakeWorkerHost({ kind: 'missing' })
+    const directLlm: ConsolidationDirectLlm = {
+      async prepareCall(config, signal) {
+        await new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => { reject(signal.reason) }, { once: true })
+        })
+        return { config: { ...config }, async *stream() {} }
+      },
+    }
+
+    await expect(new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      host.sessions,
+      { timeoutMs: 25, persistWorkerSessions: false },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      directLlm,
+    ).run(input, 1)).rejects.toBeInstanceOf(ConsolidationTimeoutError)
+    expect(host.createOptions).toHaveLength(0)
+  })
+
+  it('still uses Agent Session path when persistWorkerSessions is enabled even if directLlm is provided', async () => {
+    const { input, consolidator } = await inputAndConsolidator()
+    const host = new FakeWorkerHost({ kind: 'valid', proposal: validProposal })
+    let directCalls = 0
+    const directLlm: ConsolidationDirectLlm = {
+      async prepareCall() {
+        directCalls += 1
+        throw new Error('directLlm must not be called in audit mode')
+      },
+    }
+
+    const result = await new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      host.sessions,
+      { persistWorkerSessions: true },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      directLlm,
+    ).run(input, 1)
+
+    expect(result.plan.preview.changed).toBe(true)
+    expect(directCalls).toBe(0)
+    expect(host.createOptions).toHaveLength(1)
+    expect(host.flushes).toHaveLength(1)
+    expect(host.disposed).toBe(1)
+  })
+
+  it('assembles multi-chunk tool-call-deltas without id on continuation chunks and surfaces stream error chunks', async () => {
+    const { input, consolidator } = await inputAndConsolidator()
+    const host = new FakeWorkerHost({ kind: 'missing' })
+    const serialized = JSON.stringify({ final: true, ...validProposal })
+    const mid = Math.floor(serialized.length / 2)
+
+    const chunkedLlm: ConsolidationDirectLlm = {
+      async prepareCall(config) {
+        return {
+          config: { ...config },
+          async *stream() {
+            yield { type: 'block-start', index: 0, blockType: 'tool-call', id: 'call-chunked', name: CONSOLIDATION_PROPOSAL_TOOL }
+            yield { type: 'tool-call-delta', index: 0, argumentsDelta: serialized.slice(0, mid) }
+            // Continuation chunk with empty id must NOT wipe recorded id or be dropped.
+            yield { type: 'tool-call-delta', index: 0, id: '', argumentsDelta: serialized.slice(mid) }
+            yield { type: 'finish', reason: 'tool-calls' }
+          },
+        }
+      },
+    }
+
+    const res = await new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      host.sessions,
+      { persistWorkerSessions: false },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      chunkedLlm,
+    ).run(input, 1)
+    expect(res.plan.preview.changed).toBe(true)
+
+    const streamErrorLlm: ConsolidationDirectLlm = {
+      async prepareCall(config) {
+        return {
+          config: { ...config },
+          async *stream() {
+            yield { type: 'error', error: new Error('rate limit exceeded') }
+          },
+        }
+      },
+    }
+    await expect(new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      host.sessions,
+      { persistWorkerSessions: false },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      streamErrorLlm,
+    ).run(input, 1)).rejects.toBeInstanceOf(ConsolidationProviderError)
+  })
+
+  it('does not nest ConsolidationTimeoutError during streaming timeout and prioritizes external AbortSignal', async () => {
+    const { input, consolidator } = await inputAndConsolidator()
+    const host = new FakeWorkerHost({ kind: 'missing' })
+
+    const slowStreamLlm: ConsolidationDirectLlm = {
+      async prepareCall(config) {
+        return {
+          config: { ...config },
+          async *stream() {
+            await new Promise(resolve => setTimeout(resolve, 60))
+            yield { type: 'text-delta', index: 0, text: 'late' }
+          },
+        }
+      },
+    }
+    let caughtTimeout: unknown
+    try {
+      await new SessionConsolidationWorker(
+        consolidator,
+        host.agents,
+        host.sessions,
+        { timeoutMs: 20, persistWorkerSessions: false },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        slowStreamLlm,
+      ).run(input, 1)
+    } catch (error: unknown) {
+      caughtTimeout = error
+    }
+    expect(caughtTimeout).toBeInstanceOf(ConsolidationTimeoutError)
+    expect((caughtTimeout as Error).cause).not.toBeInstanceOf(ConsolidationTimeoutError)
+
+    const controller = new AbortController()
+    controller.abort(new DOMException('cancelled by user', 'AbortError'))
+    await expect(new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      host.sessions,
+      { timeoutMs: 5_000, persistWorkerSessions: false },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      slowStreamLlm,
+    ).run(input, 1, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+
+    const emptyLlm: ConsolidationDirectLlm = {
+      async prepareCall(config) {
+        return {
+          config: { ...config },
+          async *stream() {
+            yield { type: 'finish', reason: 'stop' }
+          },
+        }
+      },
+    }
+    await expect(new SessionConsolidationWorker(
+      consolidator,
+      host.agents,
+      host.sessions,
+      { persistWorkerSessions: false },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      emptyLlm,
+    ).run(input, 1)).rejects.toMatchObject({ name: 'ConsolidationWorkerError', code: 'missing-proposal' })
   })
 })

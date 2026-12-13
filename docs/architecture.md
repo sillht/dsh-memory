@@ -36,12 +36,12 @@ Agent step                         Web Browser
 | `src/protocol.ts` | Host/Browser 共用的 wire 类型和双侧运行时解析 |
 | `src/client/index.ts` | Browser Cordis entry；注册中英文字典、插件级 `ConsolidationQueue` 与 `settings.section`，并封装 `/memory` Client |
 | `src/client/consolidation-queue.ts` | 插件级客户端串行整理队列；支持点击排队、去重、取消/清空排队，关闭设置页不中断执行 |
-| `src/session-catalog.ts` | 基于 SessionPersistence snapshot、live Agent registry、可选 DSH 归档状态与 `header.origin` 的只读资格投影，冷标题读取（`sessionData.getStatesFromCache`）、分叉标记透传及 `in-chat-committed` 标记提升 |
+| `src/session-catalog.ts` | 基于 SessionPersistence snapshot、live Agent registry、可选 DSH 归档状态与 `header.origin` 的只读资格投影，冷标题读取（`sessionData.getStatesFromCache`）、分叉标记透传，以及按最后一次工作区 `memory_update` 后有无新用户消息精准提升 `in-chat-committed` |
 | `src/session-persistence-adapter.ts` | 统一新旧 DSH persistence API；新版使用只读 handle 读取完整逻辑事件并释放资源 |
 | `src/consolidation-identity.ts` | review 与内部 worker Session 的稳定身份格式 |
 | `src/session-consolidator.ts` | M3 Host 核心；冻结稳定 Session 逻辑事件与目标 Workspace generation |
 | `src/consolidation-proposal.ts` | M3 proposal 的封闭解析、evidence 校验、规范化与来源 Workspace preview（离线整理仅允许 Workspace `put/delete`/`no-change`；历史 `replace-global` 仅保留只读回放兼容） |
-| `src/consolidation-worker.ts` | M3 多轮 worker；隔离模型路由、Prompt、runtime context 和工具能力，支持默认无痕模式（不 flush、dispose 后自动清理残留）或可选审计模式 |
+| `src/consolidation-worker.ts` | M3 多轮 worker；隔离模型路由、Prompt 与工具能力，默认无痕模式直连 DSH `ctx.llm.prepareCall()`（零会话、零缓存残留），开启审计模式时走受控 Agent/Session |
 | `src/consolidation-cleanup.ts` | 无痕模式清理器；严格校验 worker session id 格式后精准删除 DSH 内部 shadow/projcache/sessions 残留 |
 | `src/consolidation-workspace.ts` | 为内部 worker 准备专属 cwd；仅在开启 `persistWorkerSessions` 时创建或复用 `Memory Consolidation` Workspace 并挂接审计 Session |
 | `src/consolidation-settings.ts` | 插件整理模型、Debug 开关与 `persistWorkerSessions`（`format: 3`，向后兼容 1/2，文件损坏时安全降级）的 CAS 配置，以及 DSH 活跃文本模型目录投影 |
@@ -146,7 +146,7 @@ M3 的第一条 Host 边界由 `SessionConsolidator.prepare()` 实现：先取�
 
 第二条 Host 边界由 `SessionConsolidator.planProposal()` 实现。它把 worker 输出视为不可信值，拒绝未知字段、离线 `replace-global`、非法 record、空或越界 evidence、同名多次变化和不存在的删除目标；合法变化规范化为按名称排序的 Workspace delete-then-put batch（历史 `replace-global` 仅保留只读回放兼容）。随后调用 `MemoryStore` 共享 preview 算法计算 Workspace 的 planned revision；无语义变化时收敛为 `no-change`。该阶段仍不写 receipt 或 memory。
 
-第三条边界由 `SessionConsolidationWorker.run()` 实现。每次 attempt 创建独立 Agent/Session，并使用 `$DSH_HOME/memory/consolidator-workspace` 作为专属 cwd。默认以**无痕模式（`persistWorkerSessions: false`）**运行：不调用 `sessions.flush()`、不创建 `Memory Consolidation` 工作区，并在 `handle.dispose()` 后通过 `src/consolidation-cleanup.ts` 严格按正则匹配精准清理 DSH 内部产生的 `compaction-spine/shadow/`、`session_projcache/sessions/` 与 `sessions/*/` 残留。仅当用户在设置页主动开启「保留整理审计会话」（`persistWorkerSessions: true`）时，才在 flush 成功后创建或复用 `Memory Consolidation` Workspace 并挂接审计 Session。该运行归属不改变 target Workspace，后者始终来自冻结的 source scope。`suppressRuntimeContext()` 阻止专属 cwd 派生的动态上下文进入模型。worker 使用设置页保存的 provider/model；仅在设置文件不存在时使用 Bundle 配置的默认 route。单次请求期望输出预算默认 8192，Host 通过 DSH `llm.resolveModelInfo()` 取它与 adapter-owned `defaultMaxTokens` 的较小值。worker 拒绝全部继承工具，只注册 scoped `memory_review_propose`；工具仅支持来源 Workspace `put/delete` 与 `no-change`（Global 只在对话内由 `memory_update` 显式修改）。`final=false` 可校验草稿并继续下一步，只有校验通过的 `final=true` 才结束。冻结的 turn evidence、Global 正文（只读参考）与 Workspace records 作为 user-role 消息注入；完整 source events 保持 Host-only。动态输入默认最多 256 KiB（`262144` bytes），整个多轮 attempt 受 `180_000` ms timeout 约束。
+第三条边界由 `SessionConsolidationWorker.run()` 实现。默认以**真·无痕模式（`persistWorkerSessions: false`）**运行：当宿主提供 `ctx.llm.prepareCall()` 时，直接在内存中通过 `ctx.llm.prepareCall()` + `call.stream()` 驱动多轮 `memory_review_propose` 工具调用循环，不创建任何 DSH Agent/Session，也不创建 `consolidator-workspace` 目录，从根源消除侧栏「未分组」与 `session_projcache` 异步回写残留（仅在不支持 `prepareCall` 的旧/自定义宿主上回退到 `agents.create()` + `src/consolidation-cleanup.ts` 清理）。当用户在设置页主动开启「保留整理审计会话」（`persistWorkerSessions: true`）时，才使用 `$DSH_HOME/memory/consolidator-workspace` 创建独立 Agent/Session 并在 flush 成功后挂接到 `Memory Consolidation` Workspace。该运行归属不改变 target Workspace，后者始终来自冻结的 source scope。worker 使用设置页保存的 provider/model；仅在设置文件不存在时使用 Bundle 配置的默认 route。单次请求期望输出预算默认 8192，Host 通过 DSH `llm.resolveModelInfo()` 取它与 adapter-owned `defaultMaxTokens` 的较小值。工具仅支持来源 Workspace `put/delete` 与 `no-change`（Global 只在设置页手动编辑或在对话内由 `memory_update` 显式修改）。`final=false` 可校验草稿并继续下一步，只有校验通过的 `final=true` 才结束。动态输入默认最多 256 KiB（`262144` bytes），整个多轮 attempt 受 `180_000` ms timeout 约束（超时精准归类为 `timeout`）。
 
 当前整理链路已通过真实 Web / Desktop 使用验证，完整状态机与数据契约见 [session-consolidation.md](session-consolidation.md)。
 

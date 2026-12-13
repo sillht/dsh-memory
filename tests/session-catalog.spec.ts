@@ -5,8 +5,8 @@ import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { MemorySessionSnapshot } from '../src/host-contracts.ts'
 import { MarkdownMemoryStore } from '../src/memory-store.ts'
-import { SessionCatalog } from '../src/session-catalog.ts'
-import type { ConsolidationReceiptStore } from '../src/consolidation-receipt.ts'
+import { SessionCatalog, hasUserMessagesAfterLastMemoryUpdate } from '../src/session-catalog.ts'
+import { ConsolidationReceiptStore, InChatConsolidationStore } from '../src/consolidation-receipt.ts'
 import { isConsolidationWorkspaceCwd } from '../src/consolidation-workspace.ts'
 
 const roots: string[] = []
@@ -276,5 +276,127 @@ describe('Session candidate catalog', () => {
     }])
     // Absent workspace directory must NOT be created
     expect(existsSync(absentScope.directory)).toBe(false)
+  })
+
+  it('promotes in-chat marker only when no user messages follow the last successful memory_update', async () => {
+    const memory = store()
+    const receiptsDir = join(memory.root, 'reviews')
+    const receipts = new ConsolidationReceiptStore(receiptsDir)
+    const inChat = new InChatConsolidationStore(receiptsDir)
+    const scope = memory.scopeForCwd('/work/app')
+
+    inChat.record('mid-chat-session', scope.key)
+    inChat.record('end-chat-session', scope.key)
+
+    const eventsById: Record<string, unknown[]> = {
+      'mid-chat-session': [
+        { seq: 1, type: 'user/message', data: { source: { kind: 'user' } } },
+        { seq: 2, type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', id: 'c1', name: 'memory_update' }] } } },
+        { seq: 3, type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c1' } } } },
+        { seq: 4, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Saved.' }] } } },
+        // User kept chatting afterwards!
+        { seq: 5, type: 'user/message', data: { source: { kind: 'user' } } },
+        { seq: 6, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'More work done.' }] } } },
+      ],
+      'end-chat-session': [
+        { seq: 1, type: 'user/message', data: { source: { kind: 'user' } } },
+        { seq: 2, type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', id: 'c2', name: 'memory_update' }] } } },
+        { seq: 3, type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c2' } } } },
+        // Only assistant closing reply + system compaction follow.
+        { seq: 4, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done!' }] } } },
+        { seq: 5, type: 'turn/end', data: {} },
+      ],
+    }
+
+    expect(hasUserMessagesAfterLastMemoryUpdate(eventsById['mid-chat-session']!)).toBe(true)
+    expect(hasUserMessagesAfterLastMemoryUpdate(eventsById['end-chat-session']!)).toBe(false)
+
+    const catalog = new SessionCatalog(
+      memory,
+      {
+        listSnapshots: async () => [
+          snapshot('mid-chat-session', 'rev-mid', 100, '/work/app'),
+          snapshot('end-chat-session', 'rev-end', 200, '/work/app'),
+        ],
+        inspect: async id => ({ events: eventsById[id] ?? [] }),
+      },
+      { get: () => undefined },
+      receipts,
+      () => ({}),
+      () => false,
+      () => false,
+      inChat,
+    )
+
+    const list = await catalog.list()
+    const mid = list.sessions.find(s => s.sessionId === 'mid-chat-session')
+    const end = list.sessions.find(s => s.sessionId === 'end-chat-session')
+    expect(mid?.latestReceipt).toBeNull()
+    expect(end?.latestReceipt?.state).toBe('in-chat-committed')
+    expect(end?.latestReceipt?.current).toBe(true)
+    expect(inChat.get('mid-chat-session')).toBeUndefined()
+    expect(inChat.get('end-chat-session')).toBeUndefined()
+  })
+
+  it('recognizes canonical DSH tool/call events, ignores replace_global and failed memory_update, and guards CAS marker clear', () => {
+    const eventsWithToolCallAndGlobal = [
+      { seq: 1, type: 'user/message', data: { source: { kind: 'user' } } },
+      {
+        seq: 2,
+        type: 'tool/call',
+        data: { callId: 'c-ws', name: 'memory_update', arguments: { change: { action: 'update_workspace', changes: [] } } },
+      },
+      { seq: 3, type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c-ws' }, content: [{ type: 'text', text: '{"scope":"workspace"}' }] } } },
+      // User keeps talking and later only updates GLOBAL.md or triggers a failed memory_update.
+      { seq: 4, type: 'user/message', data: { source: { kind: 'user' } } },
+      {
+        seq: 5,
+        type: 'tool/call',
+        data: { callId: 'c-global', name: 'memory_update', arguments: { change: { action: 'replace_global', content: '# G' } } },
+      },
+      { seq: 6, type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c-global' }, content: [{ type: 'text', text: '{"scope":"global"}' }] } } },
+      {
+        seq: 7,
+        type: 'tool/call',
+        data: { callId: 'c-fail', name: 'memory_update', arguments: { change: { action: 'update_workspace', changes: [] } } },
+      },
+      { seq: 8, type: 'tool/result', data: { message: { isError: true, source: { kind: 'tool', callId: 'c-fail' } } } },
+    ]
+    expect(hasUserMessagesAfterLastMemoryUpdate(eventsWithToolCallAndGlobal)).toBe(true)
+
+    const endCanonicalToolCall = [
+      { seq: 1, type: 'user/message', data: { source: { kind: 'user' } } },
+      {
+        seq: 2,
+        type: 'tool/call',
+        data: { callId: 'c-end', name: 'memory_update', arguments: { change: { action: 'update_workspace', changes: [] } } },
+      },
+      { seq: 3, type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c-end' } } } },
+      { seq: 4, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Saved.' }] } } },
+    ]
+    expect(hasUserMessagesAfterLastMemoryUpdate(endCanonicalToolCall)).toBe(false)
+
+    // Fallback timestamp normalization handles both ISO strings and Unix seconds.
+    expect(hasUserMessagesAfterLastMemoryUpdate(
+      [{ seq: 2, type: 'user/message', timestamp: '2026-12-13T12:05:00.000Z', data: { source: { kind: 'user' } } }],
+      '2026-12-13T12:00:00.000Z',
+    )).toBe(true)
+    expect(hasUserMessagesAfterLastMemoryUpdate(
+      [{ seq: 2, type: 'user/message', timestamp: Math.floor(Date.parse('2026-12-13T12:05:00.000Z') / 1000), data: { source: { kind: 'user' } } }],
+      '2026-12-13T12:00:00.000Z',
+    )).toBe(true)
+
+    // CAS clear must not delete a newer marker written concurrently.
+    const memory = store()
+    let nowIso = '2026-12-13T10:00:00.000Z'
+    const inChat = new InChatConsolidationStore(join(memory.root, 'reviews'), () => new Date(nowIso))
+    inChat.record('s-cas', 'ws-key')
+    const staleRecordedAt = inChat.get('s-cas')!.recordedAt
+    nowIso = '2026-12-13T10:05:00.000Z'
+    inChat.record('s-cas', 'ws-key')
+    inChat.clear('s-cas', staleRecordedAt)
+    expect(inChat.get('s-cas')?.recordedAt).toBe('2026-12-13T10:05:00.000Z')
+    inChat.clear('s-cas', '2026-12-13T10:05:00.000Z')
+    expect(inChat.get('s-cas')).toBeUndefined()
   })
 })

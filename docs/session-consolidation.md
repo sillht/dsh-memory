@@ -14,7 +14,7 @@
 | 计划 | 当前推荐方案，讨论确认后按切片实现 |
 | 待讨论 | 会显著影响安全、用户体验或数据格式，写代码前需要确认 |
 
-M3-A 至 M3-E 及 Fork 增强（v1.0.0 ~ v1.3.2）均已实现：稳定输入、来源 Workspace proposal 校验、受限多轮 worker、点击排队串行整理、默认无痕模式与残留清理、畸形 JSON 自动重试 1 次、失败 receipt、并发去重、Workspace CAS、跨 source revision 的 pending recovery、`sessions/consolidate` / `skip` / `unskip` RPC、Sessions UI、真实路径 Debug 日志、整理模型选择、缺失会话/损坏文件容错加固，以及 DSH `0.3.0-rc.1` 兼容（`dsh-session-store`、`sessionData.getStatesFromCache` 冷标题、排除 `subagent`/`side` 附属会话与分叉会话标记）和工作区记忆默认折叠 UI。
+M3-A 至 M3-E 及 Fork 增强（v1.0.0 ~ v1.3.4）均已实现：稳定输入、来源 Workspace proposal 校验、受限多轮 worker、点击排队串行整理、原生 `ctx.llm.prepareCall()` 真·无痕模式、畸形 JSON 自动重试 1 次、精准 `timeout` 分类与失败态操作指引、`in-chat-committed` 后继用户消息判定与强制重整、并发去重、Workspace CAS、跨 source revision 的 pending recovery、`sessions/consolidate` / `skip` / `unskip` RPC、Sessions UI、真实路径 Debug 日志、整理模型选择、缺失会话/损坏文件容错加固、DSH `0.3.0-rc.1` 兼容（`dsh-session-store`、`sessionData.getStatesFromCache` 冷标题、排除 `subagent`/`side` 附属会话与分叉会话标记）、工作区记忆默认折叠及 DSH 主题变量对齐 UI。
 
 ## 2. 目标与非目标
 
@@ -132,14 +132,14 @@ Global 与 target Workspace 都不在模型调用期间加锁。它们通过 fro
 
 已实现：每个 attempt 创建一个新的 worker Agent/Session，身份从 review id 与 attempt number 派生。
 
-- **无痕模式（默认，`persistWorkerSessions: false`）**：worker 结束、失败或取消时不调用 `sessions.flush()`，直接 dispose live Agent handle，随后由 `src/consolidation-cleanup.ts` 精准清理该 worker id 在 `compaction-spine/shadow/`、`storages/session_projcache/sessions/` 和 `sessions/*/` 下产生的内部临时残留。
-- **审计模式（可选，`persistWorkerSessions: true`）**：先 flush 持久化 Session 并挂接到 `Memory Consolidation` 工作区，再 dispose live Agent handle，持久化 Session 保留用于回放。
+- **真·无痕模式（默认，`persistWorkerSessions: false`）**：当宿主提供 `ctx.llm.prepareCall()` 时，直接在内存中驱动多轮 `memory_review_propose` 工具调用循环，不创建任何 DSH Agent/Session，也不创建 `consolidator-workspace` 目录，彻底消除侧栏「未分组」与 `session_projcache` 异步回写残留（不支持 `prepareCall` 时安全回退到 Agent 路径并由 `src/consolidation-cleanup.ts` 清理）。
+- **审计模式（可选，`persistWorkerSessions: true`）**：使用 `$DSH_HOME/memory/consolidator-workspace` 创建独立 worker Agent/Session，先 flush 持久化 Session 并挂接到 `Memory Consolidation` 工作区，再 dispose live Agent handle，持久化 Session 保留用于回放。
 
 worker Session 不使用 source Session id，不 resume source，也不把 source events 当成 Session seed。source 是证据，worker 是一次新的审查过程，两者在 receipt 中显式关联。
 
 ### 6.2 Workspace 与上下文
 
-已实现：worker Session header 使用 `$DSH_HOME/memory/consolidator-workspace` 专属 cwd。默认无痕模式下该目录仅作为空占位目录，不注册 DSH Workspace；仅在开启 `persistWorkerSessions` 且 Web Host 提供 Workspace Registry 时，插件才创建或复用 `Memory Consolidation` DSH Workspace 并在 flush 成功后挂接审计 Session。该字段不进入 worker 的动态输入，`suppressRuntimeContext()` 继续关闭所有普通 Workspace runtime context；Browser、proposal 与模型仍看不到 cwd。Memory Session catalog 在分类前同时排除受控 worker id 和专属 cwd 下的全部 Session，所以该 Workspace 整体不出现在会话整理页面；Host prepare 再按 cwd 拒绝直接请求，避免任何内部审计 Session 成为整理来源。target Workspace 仍只来自冻结的 source scope，不能由 worker 的运行归属或 proposal 修改。既有 worker Session 不做迁移。
+已实现：仅在审计模式（`persistWorkerSessions: true`）或回退路径下创建 `$DSH_HOME/memory/consolidator-workspace` 专属 cwd；默认无痕直连 `ctx.llm.prepareCall()` 时不创建该目录也不创建任何 DSH Session。开启审计模式且 Web Host 提供 Workspace Registry 时，插件创建或复用 `Memory Consolidation` DSH Workspace 并在 flush 成功后挂接审计 Session。该字段不进入 worker 的动态输入，`suppressRuntimeContext()` 继续关闭所有普通 Workspace runtime context；Browser、proposal 与模型仍看不到 cwd。Memory Session catalog 在分类前同时排除受控 worker id 和专属 cwd 下的全部 Session，所以该 Workspace 整体不出现在会话整理页面；Host prepare 再按 cwd 拒绝直接请求，避免任何内部审计 Session 成为整理来源。target Workspace 仍只来自冻结的 source scope，不能由 worker 的运行归属或 proposal 修改。既有 worker Session 不做迁移。
 
 worker 的模型可见信息分两部分：
 
