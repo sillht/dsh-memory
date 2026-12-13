@@ -50,6 +50,8 @@ export interface MemorySessionSnapshot {
     readonly id: string
     readonly createdAt: number
     readonly cwd?: string
+    readonly origin?: string
+    readonly isSeeded?: boolean
   }
   readonly revision: string
 }
@@ -69,9 +71,18 @@ export interface MemorySessionProjections {
   snapshot(session: unknown): MemorySessionProjectionSnapshot
 }
 
-/** Durable cold Session projection cache face used by the candidate catalog. */
-export interface MemorySessionProjectionCache {
-  cachedSnapshot(header: MemorySessionSnapshot['header']): MemorySessionProjectionSnapshot | undefined
+/** Decoded cold Session state snapshot returned by dsh-session-data. */
+export interface MemorySessionStateSnapshot {
+  readonly states: Readonly<Record<string, unknown>>
+}
+
+/** Persisted Session data service used for zero-log-read cold title lookups. */
+export interface MemorySessionData {
+  getStatesFromCache(
+    header: MemorySessionSnapshot['header'],
+    keys?: readonly string[],
+    options?: { readonly acceptLowerFormatVersion?: boolean },
+  ): MemorySessionStateSnapshot | undefined
 }
 
 /** Immutable logical Session view returned by the persistence service. */
@@ -116,7 +127,7 @@ declare module '@deepseek-ai/cordis' {
     sessions: ConsolidationWorkerSessions
     llm: MemoryLlmCatalog
     sessionProjections: MemorySessionProjections
-    sessionProjectionCache: MemorySessionProjectionCache
+    sessionData: MemorySessionData
     workspaceRegistry: MemoryWorkspaceRegistry
   }
 }

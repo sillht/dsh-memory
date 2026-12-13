@@ -83,6 +83,12 @@ export class SessionConsolidator {
     signal?.throwIfAborted()
 
     const first = exactSnapshot(await this.persistence.listSnapshots(signal), sessionId)
+    if (first.header.origin !== undefined) {
+      throw new SessionConsolidationError(
+        'workspace-unavailable',
+        `Session "${sessionId}" is a non-top-level (${first.header.origin}) Session and cannot be consolidated`,
+      )
+    }
     this.assertNotArchived(sessionId)
     assertNotLive(this.agents, sessionId)
     const cwd = first.header.cwd

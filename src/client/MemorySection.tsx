@@ -803,7 +803,12 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                       <article key={session.sessionId} style={memorySectionStyles.sessionCard}>
                         <header style={memorySectionStyles.recordHeading}>
                           <div style={memorySectionStyles.sessionIdentity}>
-                            <strong style={memorySectionStyles.sessionTitle}>{session.title ?? t('sessionUntitled')}</strong>
+                            <div style={memorySectionStyles.sessionTitleRow}>
+                              <strong style={memorySectionStyles.sessionTitle}>{session.title ?? t('sessionUntitled')}</strong>
+                              {session.forked === true
+                                ? <span style={memorySectionStyles.forkedBadge}>{t('sessionForked')}</span>
+                                : null}
+                            </div>
                             <small style={{ ...memorySectionStyles.sessionId, ...memorySectionStyles.muted }}>{session.sessionId}</small>
                           </div>
                           <span style={sessionIsConsolidated(session)
@@ -1046,7 +1051,9 @@ export const memorySectionStyles: Record<string, React.CSSProperties> = {
   sessionList: { display: 'grid', gap: 10, minWidth: 0 },
   sessionCard: { display: 'grid', gap: 10, padding: 14, minWidth: 0, border: '1px solid rgba(127,127,127,0.3)', borderRadius: 10 },
   sessionIdentity: { display: 'grid', gap: 3, minWidth: 0 },
+  sessionTitleRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, minWidth: 0 },
   sessionTitle: { minWidth: 0, overflowWrap: 'anywhere' },
+  forkedBadge: { width: 'fit-content', whiteSpace: 'nowrap', padding: '1px 6px', borderRadius: 999, border: '1px solid rgba(127,127,127,0.35)', background: 'rgba(127,127,127,0.1)', color: 'inherit', opacity: 0.82, lineHeight: 1.4, fontSize: 11, fontWeight: 500 },
   sessionId: { minWidth: 0, overflowWrap: 'anywhere' },
   sessionMeta: { display: 'flex', flexWrap: 'wrap', gap: '6px 18px', minWidth: 0, opacity: 0.72, fontSize: 13 },
   eligibleBadge: { width: 'fit-content', alignSelf: 'flex-start', whiteSpace: 'nowrap', padding: '2px 6px', borderRadius: 999, background: 'rgba(91,91,214,0.14)', color: '#6868e8', lineHeight: 1.4, fontSize: 12, fontWeight: 600 },

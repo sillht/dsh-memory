@@ -101,10 +101,16 @@ describe('Host Cordis composition', () => {
         return { values: { title: 'Live memory review' } }
       },
     })
-    ctx.provide('sessionProjectionCache', {
-      cachedSnapshot(header: { id: string }) {
+    ctx.provide('sessionData', {
+      getStatesFromCache(
+        header: { id: string },
+        keys?: readonly string[],
+        options?: { readonly acceptLowerFormatVersion?: boolean },
+      ) {
         expect(header.id).toBe('session-eligible')
-        return { values: { title: 'Eligible memory review' } }
+        expect(keys).toEqual(['title'])
+        expect(options).toEqual({ acceptLowerFormatVersion: true })
+        return { states: { title: 'Eligible memory review' } }
       },
     })
     ctx.provide('llm', {

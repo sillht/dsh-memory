@@ -114,3 +114,24 @@ describe('Web Connection compatibility', () => {
     }
   })
 })
+
+describe('DSH 0.3.0 manifest and runtime import compatibility', () => {
+  it('declares engines.dsh for 0.3.x and React 18/19 peer range without bundling DSH runtime packages', () => {
+    const manifest = JSON.parse(
+      readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as {
+      engines?: Record<string, string>
+      peerDependencies?: Record<string, string>
+      devDependencies?: Record<string, string>
+    }
+    expect(manifest.engines?.dsh).toBe('>=0.3.0-rc.1 <0.4.0-0')
+    expect(manifest.peerDependencies?.react).toBe('^18.2.0 || ^19.0.0')
+    expect(Object.keys(manifest.devDependencies ?? {}).filter(name => name.startsWith('@deepseek-ai/dsh-'))).toEqual([])
+  })
+
+  it('imports foldSurface from @deepseek-ai/dsh-session-store instead of @deepseek-ai/dsh-session', () => {
+    const evidenceSource = readFileSync(new URL('../src/consolidation-evidence.ts', import.meta.url), 'utf8')
+    expect(evidenceSource).toContain("import { foldSurface } from '@deepseek-ai/dsh-session-store'")
+    expect(evidenceSource).not.toMatch(/import\s*\{[^}]*foldSurface[^}]*\}\s*from\s*['"]@deepseek-ai\/dsh-session['"]/u)
+  })
+})

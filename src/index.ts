@@ -155,7 +155,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   let sessionRunner: SessionConsolidationRunner | undefined
   let sessionWorker: SessionConsolidationWorker | undefined
   let sessionProjections: import('./host-contracts.ts').MemorySessionProjections | undefined
-  let sessionProjectionCache: import('./host-contracts.ts').MemorySessionProjectionCache | undefined
+  let sessionData: import('./host-contracts.ts').MemorySessionData | undefined
   let llmCatalog: MemoryLlmCatalog | undefined
 
   ctx.inject(['workspaceRegistry'], (workspaceCtx) => {
@@ -189,11 +189,13 @@ export function apply(ctx: Context, config: Config = {}): void {
         receipts,
         () => ({
           ...(sessionProjections === undefined ? {} : { live: sessionProjections }),
-          ...(sessionProjectionCache === undefined ? {} : { cached: sessionProjectionCache }),
+          ...(sessionData === undefined ? {} : { cached: sessionData }),
         }),
         excludesConsolidationWorkspace,
         isArchivedSession,
         inChatMarkers,
+        undefined,
+        message => ctx.logger.warn(message),
       )
       sessionCatalog = catalog
       return () => {
@@ -211,13 +213,13 @@ export function apply(ctx: Context, config: Config = {}): void {
     }, 'dsh-memory: live Session title projections')
   })
 
-  ctx.inject(['sessionProjectionCache'], (projectionCtx) => {
-    projectionCtx.effect(() => {
-      sessionProjectionCache = projectionCtx.sessionProjectionCache
+  ctx.inject(['sessionData'], (dataCtx) => {
+    dataCtx.effect(() => {
+      sessionData = dataCtx.sessionData
       return () => {
-        if (sessionProjectionCache === projectionCtx.sessionProjectionCache) sessionProjectionCache = undefined
+        if (sessionData === dataCtx.sessionData) sessionData = undefined
       }
-    }, 'dsh-memory: cached Session title projections')
+    }, 'dsh-memory: cached Session title lookups')
   })
 
   ctx.inject(['sessionPersistence', 'agents', 'sessions', 'systemPrompt', 'tools', 'llm'], (sessionCtx) => {

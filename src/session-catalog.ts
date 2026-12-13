@@ -10,7 +10,7 @@ import {
 import { CONSOLIDATOR_VERSION, reviewIdOf } from './session-consolidator.ts'
 import type {
   MemoryAgentRegistry,
-  MemorySessionProjectionCache,
+  MemorySessionData,
   MemorySessionProjections,
   MemorySessionSnapshot,
   MemorySessionSnapshotPersistence,
@@ -20,6 +20,8 @@ import { isConsolidationWorkerSessionId } from './consolidation-identity.ts'
 
 /** Builds a stable candidate list without loading complete Session event logs. */
 export class SessionCatalog {
+  private readonly warnedTitleErrors = new Set<string>()
+
   constructor(
     private readonly store: MarkdownMemoryStore,
     private readonly persistence: MemorySessionSnapshotPersistence,
@@ -27,12 +29,13 @@ export class SessionCatalog {
     private readonly receipts?: ConsolidationReceiptStore,
     private readonly getProjections: () => {
       readonly live?: MemorySessionProjections
-      readonly cached?: MemorySessionProjectionCache
+      readonly cached?: MemorySessionData
     } = () => ({}),
     private readonly excludeCwd: (cwd: string | undefined) => boolean = () => false,
     private readonly isArchived: (sessionId: string) => boolean = () => false,
     private readonly inChatStore?: InChatConsolidationStore,
     private readonly consolidatorVersion = CONSOLIDATOR_VERSION,
+    private readonly warn?: (message: string) => void,
   ) {}
 
   /** Observe each snapshot twice and classify only unchanged, non-live Sessions as eligible. */
@@ -45,6 +48,7 @@ export class SessionCatalog {
     const secondById = groupById(second)
     const duplicateFirstIds = duplicateIds(first)
     const unique = uniqueById(first).filter(snapshot => !isConsolidationWorkerSessionId(snapshot.header.id)
+      && snapshot.header.origin === undefined
       && !this.excludeCwd(snapshot.header.cwd)
       && !this.isArchived(snapshot.header.id))
     await this.promoteInChatMarkersIfReady(unique, secondById, duplicateFirstIds, signal)
@@ -81,6 +85,7 @@ export class SessionCatalog {
       workspaceId: workspace?.workspaceId ?? null,
       workspaceName: workspace?.displayName ?? null,
       latestReceipt: this.receiptSummary(snapshot, latestReceipt),
+      ...(snapshot.header.isSeeded === true ? { forked: true } : {}),
     } as const
     if (this.agents.get(snapshot.header.id) !== undefined) {
       return { ...base, eligible: false, reason: 'live' }
@@ -101,17 +106,49 @@ export class SessionCatalog {
   }
 
   private readTitle(snapshot: MemorySessionSnapshot): string | null {
+    const liveSession = this.agents.get(snapshot.header.id)?.session
     try {
       const projections = this.getProjections()
-      const liveSession = this.agents.get(snapshot.header.id)?.session
-      const cut = liveSession !== undefined
-        ? projections.live?.snapshot(liveSession)
-        : projections.cached?.cachedSnapshot(snapshot.header)
-      const title = cut?.values.title
+      let title: unknown
+      if (liveSession !== undefined) {
+        if (projections.live !== undefined && typeof projections.live.snapshot !== 'function') {
+          this.warnOnce(
+            'live-snapshot-missing',
+            'dsh-memory: host sessionProjections.snapshot is unavailable; live Session titles cannot be read',
+          )
+          return null
+        }
+        title = projections.live?.snapshot(liveSession)?.values.title
+      } else {
+        if (projections.cached !== undefined && typeof projections.cached.getStatesFromCache !== 'function') {
+          this.warnOnce(
+            'cached-states-missing',
+            'dsh-memory: host sessionData.getStatesFromCache is unavailable; cold Session titles cannot be read',
+          )
+          return null
+        }
+        title = projections.cached?.getStatesFromCache(
+          snapshot.header,
+          ['title'],
+          { acceptLowerFormatVersion: true },
+        )?.states.title
+      }
       return typeof title === 'string' && title.trim() !== '' && !/[\r\n]/u.test(title) ? title : null
-    } catch {
+    } catch (error: unknown) {
+      const source = liveSession !== undefined ? 'live' : 'cached'
+      const detail = error instanceof Error ? error.message : String(error)
+      this.warnOnce(
+        `${source}-title-error`,
+        `dsh-memory: failed to read ${source} Session title: ${detail}`,
+      )
       return null
     }
+  }
+
+  private warnOnce(key: string, message: string): void {
+    if (this.warnedTitleErrors.has(key)) return
+    this.warnedTitleErrors.add(key)
+    this.warn?.(message)
   }
 
   private receiptSummary(

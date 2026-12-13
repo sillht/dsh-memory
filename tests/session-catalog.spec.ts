@@ -23,10 +23,24 @@ function store(): MarkdownMemoryStore {
   return value
 }
 
-function snapshot(id: string, revision: string, createdAt: number, cwd?: string): MemorySessionSnapshot {
-  return cwd === undefined
-    ? { header: { id, createdAt }, revision }
-    : { header: { id, createdAt, cwd }, revision }
+function snapshot(
+  id: string,
+  revision: string,
+  createdAt: number,
+  cwd?: string,
+  origin?: string,
+  isSeeded?: boolean,
+): MemorySessionSnapshot {
+  return {
+    header: {
+      id,
+      createdAt,
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(origin === undefined ? {} : { origin }),
+      ...(isSeeded === undefined ? {} : { isSeeded }),
+    },
+    revision,
+  }
 }
 
 describe('Session candidate catalog', () => {
@@ -101,6 +115,23 @@ describe('Session candidate catalog', () => {
     })
   })
 
+  it('excludes non-top-level Sessions (subagent and side) while retaining top-level and forked Sessions', async () => {
+    const main = snapshot('main', 'source:a', 4, '/work/project-alpha')
+    const forked = snapshot('forked', 'source:f', 3, '/work/project-alpha', undefined, true)
+    const subagent = snapshot('sub', 'source:b', 2, '/work/project-alpha', 'subagent')
+    const side = snapshot('side', 'source:c', 1, '/work/project-alpha', 'side', true)
+    const catalog = new SessionCatalog(store(), {
+      async listSnapshots() { return [main, forked, subagent, side] },
+    }, { get() { return undefined } })
+
+    const result = await catalog.list()
+    expect(result.sessions).toMatchObject([
+      { sessionId: 'main' },
+      { sessionId: 'forked', forked: true },
+    ])
+    expect(result.sessions[0]?.forked).toBeUndefined()
+  })
+
   it('reads live and cold titles from projection cuts without loading Session logs', async () => {
     const memory = store()
     const live = snapshot('live', 'source:a', 2, '/work/project-alpha')
@@ -118,9 +149,11 @@ describe('Session candidate catalog', () => {
         },
       },
       cached: {
-        cachedSnapshot(header) {
+        getStatesFromCache(header, keys, options) {
           expect(header).toBe(cold.header)
-          return { values: { title: 'Cold memory architecture' } }
+          expect(keys).toEqual(['title'])
+          expect(options).toEqual({ acceptLowerFormatVersion: true })
+          return { states: { title: 'Cold memory architecture' } }
         },
       },
     }))
@@ -131,24 +164,29 @@ describe('Session candidate catalog', () => {
     ] })
   })
 
-  it('fails soft when a cached title projection is absent or invalid', async () => {
-    const invalid = snapshot('invalid', 'source:a', 2, '/work/project-alpha')
-    const failed = snapshot('failed', 'source:b', 1, '/work/project-alpha')
+  it('fails soft and logs once when cached title lookup is absent, invalid, or throws', async () => {
+    const invalid = snapshot('invalid', 'source:a', 3, '/work/project-alpha')
+    const failed1 = snapshot('failed-1', 'source:b', 2, '/work/project-alpha')
+    const failed2 = snapshot('failed-2', 'source:c', 1, '/work/project-alpha')
+    const warnings: string[] = []
     const catalog = new SessionCatalog(store(), {
-      async listSnapshots() { return [invalid, failed] },
+      async listSnapshots() { return [invalid, failed1, failed2] },
     }, { get() { return undefined } }, undefined, () => ({
       cached: {
-        cachedSnapshot(header) {
-          if (header.id === 'failed') throw new Error('cache unavailable')
-          return { values: { title: 'bad\ntitle' } }
+        getStatesFromCache(header) {
+          if (header.id.startsWith('failed-')) throw new Error('cache unavailable')
+          return { states: { title: 'bad\ntitle' } }
         },
       },
-    }))
+    }), undefined, undefined, undefined, undefined, message => warnings.push(message))
 
     await expect(catalog.list()).resolves.toMatchObject({ sessions: [
       { sessionId: 'invalid', title: null },
-      { sessionId: 'failed', title: null },
+      { sessionId: 'failed-1', title: null },
+      { sessionId: 'failed-2', title: null },
     ] })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('cache unavailable')
   })
 
   it('marks a missing or duplicate second observation unstable', async () => {
