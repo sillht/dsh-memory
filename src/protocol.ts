@@ -59,6 +59,7 @@ export type SessionReceiptState =
   | 'skipped'
   | 'in-chat-committed'
   | 'cancelled'
+  | 'timeout'
   | 'source-changed'
   | 'target-conflict'
   | 'invalid-proposal'
@@ -97,6 +98,7 @@ export interface SessionListResponse {
 
 export interface SessionConsolidatePayload {
   sessionId: string
+  forceInChat?: boolean
 }
 
 export interface SessionConsolidateResponse {
@@ -217,11 +219,23 @@ export function parseWorkspaceReadPayload(value: unknown): { workspaceId: Worksp
   return { workspaceId: requireWorkspaceId(record.workspaceId, 'payload.workspaceId') }
 }
 
-/** Parse one manual Session consolidation request. */
-export function parseSessionConsolidatePayload(value: unknown): SessionConsolidatePayload {
+/** Parse a strict session-id-only payload (used by skip/unskip). */
+export function parseSessionIdPayload(value: unknown): { sessionId: string } {
   const record = requireRecord(value, 'payload')
   requireExactKeys(record, ['sessionId'], 'payload')
   return { sessionId: requireNonEmptySingleLine(record.sessionId, 'payload.sessionId') }
+}
+
+/** Parse one manual Session consolidation request. */
+export function parseSessionConsolidatePayload(value: unknown): SessionConsolidatePayload {
+  const record = requireRecord(value, 'payload')
+  const expectedKeys = 'forceInChat' in record ? ['sessionId', 'forceInChat'] : ['sessionId']
+  requireExactKeys(record, expectedKeys, 'payload')
+  const forceInChat = 'forceInChat' in record ? requireBoolean(record.forceInChat, 'payload.forceInChat') : undefined
+  return {
+    sessionId: requireNonEmptySingleLine(record.sessionId, 'payload.sessionId'),
+    ...(forceInChat === undefined ? {} : { forceInChat }),
+  }
 }
 
 export function parseConsolidationModelSelectPayload(value: unknown): ConsolidationModelSelectPayload {
@@ -676,7 +690,7 @@ function isSessionReceiptState(value: unknown): value is SessionReceiptState {
 
 function isTerminalReceiptState(value: unknown): value is Exclude<SessionReceiptState, 'committing'> {
   return value === 'committed' || value === 'no-change' || value === 'skipped' || value === 'in-chat-committed'
-    || value === 'cancelled'
+    || value === 'cancelled' || value === 'timeout'
     || value === 'source-changed' || value === 'target-conflict' || value === 'invalid-proposal'
     || value === 'provider-failed' || value === 'evidence-too-large' || value === 'internal-error'
 }

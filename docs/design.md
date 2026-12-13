@@ -154,8 +154,8 @@ Session 整理是第一版核心闭环。它的目标是从一个已经持久化
 - 完整逻辑事件保留在 Host；模型只接收可回放的 turn evidence，不接收请求元数据、流式片段或工具正文；
 - 不静默截断过长输入；筛选后的动态输入超过显式上限（默认 256 KiB）时记录 `evidence-too-large`；
 - 同一 source session revision 与 consolidator version 的成功结果具有稳定 review id，重复执行不再次调用模型；
-- 默认以无痕模式运行，不落盘临时 worker Session、不创建 `Memory Consolidation` 工作区，并自动清理内部 shadow/缓存残留；用户可在设置页按需开启「保留整理审计会话」以保留可回放的独立 worker Session；
-- 支持「忽略 / 撤销忽略」（零模型调用）与「对话内已整理」自动标记；
+- 默认以真·无痕模式运行：直连 DSH 原生 `ctx.llm.prepareCall()`，不创建临时 worker Session 与 `consolidator-workspace` 目录，彻底消除侧栏「未分组」与底层缓存残留；用户可在设置页按需开启「保留整理审计会话」以保留可回放的独立 worker Session；
+- 支持「忽略 / 撤销忽略」（零模型调用）、「对话内已整理」精准自动标记（仅在最后一次工作区 `memory_update` 后无新用户消息时提升，且 UI 保留「重新整理」入口），以及失败态（内容过长 / 整理超时 / 模型调用失败 / 整理失败）的醒目徽章与操作指引；
 - 若旧 review 停在 commit barrier，即使 source revision 已增长，也先恢复或收敛旧事务，再由下一次显式触发处理新 revision。
 
 Receipt 位于 `reviews/<review-id>.md`，记录来源 Session、source revision、Workspace、覆盖 seq、worker Session、状态、Workspace 提交前后 revision、proposal hash 和实际变化摘要，不复制完整对话或详细记忆正文。

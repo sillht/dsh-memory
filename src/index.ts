@@ -47,6 +47,7 @@ import {
   parseGlobalReplaceResponse,
   parseMemoryStatus,
   parseSessionListResponse,
+  parseSessionIdPayload,
   parseSessionConsolidatePayload,
   parseSessionConsolidateResponse,
   parseSessionUnskipResponse,
@@ -254,6 +255,9 @@ export function apply(ctx: Context, config: Config = {}): void {
         (workerSessionId) => {
           cleanupEphemeralWorkerArtifacts(dirname(store.root), workerSessionId)
         },
+        typeof sessionCtx.llm.prepareCall === 'function'
+          ? { prepareCall: sessionCtx.llm.prepareCall.bind(sessionCtx.llm) }
+          : undefined,
       )
       const commits = new ConsolidationCommitCoordinator(store, consolidator, receipts)
       const replay = new WorkerSessionPlanReplay(persistence, consolidator)
@@ -473,7 +477,11 @@ async function handleMemoryRpc(
         const runner = getSessionRunner()
         if (runner === undefined) return badRequest('Session consolidation is unavailable in this Host profile')
         const debugLoggingEnabled = consolidationSettings.read().debugEnabled
-        const result = await runner.run(input.sessionId, signal)
+        const result = await runner.run(
+          input.sessionId,
+          signal,
+          input.forceInChat === true ? { forceInChat: true } : undefined,
+        )
         const latestAttempt = result.receipt.attempts.at(-1)?.attempt ?? 0
         const debugLogPath = debugLoggingEnabled && latestAttempt >= 1
           ? debug.pathFor({ reviewId: result.receipt.reviewId, attempt: latestAttempt })
@@ -489,7 +497,7 @@ async function handleMemoryRpc(
         }) }
       }
       case 'sessions/skip': {
-        const input = parseSessionConsolidatePayload(payload)
+        const input = parseSessionIdPayload(payload)
         const runner = getSessionRunner()
         if (runner === undefined) return badRequest('Session consolidation is unavailable in this Host profile')
         const result = await runner.skip(input.sessionId, signal)
@@ -504,7 +512,7 @@ async function handleMemoryRpc(
         }) }
       }
       case 'sessions/unskip': {
-        const input = parseSessionConsolidatePayload(payload)
+        const input = parseSessionIdPayload(payload)
         const runner = getSessionRunner()
         if (runner === undefined) return badRequest('Session consolidation is unavailable in this Host profile')
         const result = await runner.unskip(input.sessionId, signal)
@@ -616,6 +624,12 @@ export {
   SessionConsolidationRunError,
   SessionConsolidationRunner,
 } from './consolidation-runner.ts'
+export {
+  ConsolidationTimeoutError,
+  type ConsolidationDirectLlm,
+  type ConsolidationDirectLlmCall,
+} from './consolidation-worker.ts'
+export { hasUserMessagesAfterLastMemoryUpdate } from './session-catalog.ts'
 export { ConsolidationDebugStore } from './consolidation-debug.ts'
 export {
   CONSOLIDATION_WORKSPACE_DIRECTORY,

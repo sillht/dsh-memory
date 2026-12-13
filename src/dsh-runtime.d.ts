@@ -7,6 +7,19 @@ declare module '@deepseek-ai/dsh-llm' {
     content: Array<{ type: 'text'; text: string }>
     source: { kind: `plugin:${string}` }
   }): unknown
+  export function createAssistantMessage(input: {
+    content: readonly unknown[]
+    source: {
+      provider: string
+      model: string
+      replayState?: unknown
+    }
+  }): unknown
+  export function createToolResultMessage(input: {
+    callId: string
+    content: readonly Array<{ type: 'text'; text: string }>
+    isError: boolean
+  }): unknown
 }
 
 declare module '@deepseek-ai/dsh-session' {

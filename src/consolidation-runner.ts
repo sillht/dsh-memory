@@ -15,6 +15,7 @@ import type { ConsolidationPlanReplay } from './consolidation-replay.ts'
 import {
   ConsolidationEvidenceTooLargeError,
   ConsolidationProviderError,
+  ConsolidationTimeoutError,
   ConsolidationWorkerError,
   ConsolidationWorkerRuntimeError,
   type ConsolidationWorkerConfig,
@@ -29,6 +30,7 @@ export type ConsolidationRunOutcome = ConsolidationCommitResult['outcome']
   | 'skipped'
   | 'in-chat-committed'
   | 'cancelled'
+  | 'timeout'
   | 'source-changed'
   | 'invalid-proposal'
   | 'provider-failed'
@@ -59,7 +61,11 @@ export class SessionConsolidationRunner {
     private readonly inChatStore?: InChatConsolidationStore,
   ) {}
 
-  async run(sessionId: string, signal?: AbortSignal): Promise<ConsolidationRunResult> {
+  async run(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: { readonly forceInChat?: boolean },
+  ): Promise<ConsolidationRunResult> {
     const pending = this.receipts.listCommittingBySourceSession(sessionId)[0]
     if (pending !== undefined) {
       const recovered = await this.recoverPending(pending, signal)
@@ -70,8 +76,8 @@ export class SessionConsolidationRunner {
       let existing = this.receipts.read(input.reviewId)
       if (existing?.state === 'committed'
         || existing?.state === 'no-change'
-        || existing?.state === 'in-chat-committed'
-        || existing?.state === 'skipped') {
+        || existing?.state === 'skipped'
+        || (existing?.state === 'in-chat-committed' && options?.forceInChat !== true)) {
         this.inChatStore?.clear(sessionId)
         return { outcome: existing.state, recovered: true, receipt: existing }
       }
@@ -308,7 +314,13 @@ function classifyFailure(
   error: unknown,
   signal: AbortSignal | undefined,
 ): Exclude<ConsolidationReceiptState, 'committing' | 'committed' | 'no-change' | 'skipped' | 'in-chat-committed' | 'target-conflict'> {
-  if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) return 'cancelled'
+  if (signal?.aborted) return 'cancelled'
+  if (error instanceof ConsolidationTimeoutError
+    || (error instanceof DOMException && error.name === 'TimeoutError')
+    || (error instanceof Error && error.name === 'TimeoutError')) {
+    return 'timeout'
+  }
+  if (error instanceof DOMException && error.name === 'AbortError') return 'cancelled'
   if (error instanceof ConsolidationProposalError || error instanceof ConsolidationWorkerError) {
     return 'invalid-proposal'
   }

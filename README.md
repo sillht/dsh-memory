@@ -62,7 +62,7 @@ Baseline 不提供历史对话；两种记忆模式先读取历史形成记忆�
 | Claude Code 式渐进披露 | 先提供 Global 记忆与当前 Workspace 索引，详细 Markdown 只在相关时按需打开 |
 | 安全写入与容错 | Agent 与 Web UI 共用安全写入机制并拒绝并发覆盖；损坏的设置/记录文件与已删除会话均会优雅降级而不崩溃 |
 | Codex 式排队整理 | 筛选已结束且稳定的历史 Session，支持**点击连续排队串行整理**（可取消/清空排队，关闭设置页后台继续执行）；仅更新来源 Workspace 记忆（全局记忆仅支持在设置页手动编辑或对话内显式调用 `memory_update` 修改），模型输出畸形 JSON 时自动重试 1 次 |
-| 默认无痕整理 | 整理默认以无痕模式运行：不落盘临时会话、不创建 `Memory Consolidation` 工作区、自动清理内部缓存与 shadow 残留；需要排错或审计时可在设置页按需开启「保留整理审计会话」 |
+| 默认无痕整理 | 整理默认直连 DSH 原生 `ctx.llm.prepareCall()` 在内存中运行：不建任何临时会话、不建 `consolidator-workspace` 目录、不产生侧栏「未分组」与 `session_projcache` 残留（仍完全使用设置页自选模型）；需要排错或审计时可在设置页按需开启「保留整理审计会话」 |
 | 可观察性 | 每次整理保存精简结果记录；可选 Debug 日志记录真实路径、阶段和错误链，但不复制对话正文或凭据 |
 | 双语界面 | Memory 页面跟随 DSH Web / Desktop 的中文或英文 locale |
 
@@ -149,7 +149,7 @@ dsh plugin add .
 $DSH_HOME/memory/
 ├── GLOBAL.md
 ├── settings.yml
-├── consolidator-workspace/             # 内部整理专属 cwd（无痕模式下仅为空目录占位，不注册为工作区）
+├── consolidator-workspace/             # 审计模式专属 cwd（仅开启「保留整理审计会话」时按需创建，默认无痕模式不创建）
 ├── debug/<review-id>/attempt-<n>.jsonl # 仅在用户开启 Debug 后写入
 ├── reviews/<review-id>.md
 └── workspaces/<workspace-key>/
@@ -159,7 +159,8 @@ $DSH_HOME/memory/
 
 - Web 管理页面只在本机访问时启用；`/memory` 通道沿用 DSH Connection 的 Host/Origin 与 browser-auth 准入（默认只接受 loopback）；
 - Web 的记忆写入请求不会提交记忆根目录、绝对路径、cwd 或内部 Workspace key；页面顶部仅为本机诊断显示 Host 返回的记忆根目录；
-- 默认开启无痕整理，不会在侧边栏创建 `Memory Consolidation` 工作区，也不会留下临时整理会话或内部 shadow/缓存垃圾；仅在主动勾选「保留整理审计会话」时才会持久化临时会话；
+- 默认开启无痕整理，直接走 DSH 原生 `ctx.llm.prepareCall()`，零临时会话、零侧栏「未分组」、零 `session_projcache` / shadow 垃圾；仅在主动勾选「保留整理审计会话」时才会创建并挂接到 `Memory Consolidation` 工作区；
+- 「对话内已整理」仅在最后一次成功的工作区 `memory_update` 之后无新用户消息时自动标记，且 UI 保留「重新整理」入口；整理遇到内容过长、超时或模型调用失败时，持久化展示醒目状态徽章与操作指引；
 - Debug 默认关闭，不记录对话证据、记忆正文、模型提议正文或 API key；
 - `MEMORY.md` 是可重建索引，详细 Markdown 文件才是 Workspace 权威数据。
 

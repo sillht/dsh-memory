@@ -2,7 +2,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionId as DshSessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ConsolidationProposalPlan } from './consolidation-proposal.ts'
@@ -80,6 +80,24 @@ export interface ConsolidationWorkerAgents {
   }): Promise<ConsolidationWorkerHandle>
 }
 
+/** Minimal direct LLM call handle returned by DSH `ctx.llm.prepareCall()`. */
+export interface ConsolidationDirectLlmCall {
+  readonly config: Record<string, unknown>
+  stream(options: Record<string, unknown>): AsyncIterable<unknown>
+}
+
+/** Direct DSH LLM service face used by stealth consolidation without creating a Session. */
+export interface ConsolidationDirectLlm {
+  prepareCall(
+    config: {
+      readonly provider: string
+      readonly model: string
+      readonly maxTokens?: number
+    },
+    signal?: AbortSignal,
+  ): Promise<ConsolidationDirectLlmCall>
+}
+
 /** SessionStore durability barrier required before disposing the live worker. */
 export interface ConsolidationWorkerSessions {
   flush(session: ConsolidationWorkerAgent['session']): Promise<boolean>
@@ -112,6 +130,13 @@ export class ConsolidationProviderError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
     this.name = 'ConsolidationProviderError'
+  }
+}
+
+export class ConsolidationTimeoutError extends Error {
+  constructor(readonly timeoutMs: number, options?: ErrorOptions) {
+    super(`consolidation worker timed out after ${timeoutMs}ms`, options)
+    this.name = 'ConsolidationTimeoutError'
   }
 }
 
@@ -166,6 +191,7 @@ export class SessionConsolidationWorker {
     private readonly workspacePlacement?: ConsolidationWorkspacePlacement,
     private readonly resolveOutputTokens?: ConsolidationOutputTokenResolver,
     private readonly cleanupEphemeralSession?: (workerSessionId: string) => void | Promise<void>,
+    private readonly directLlm?: ConsolidationDirectLlm,
   ) {
     this.currentConfig = resolveConsolidationWorkerConfig(config)
   }
@@ -240,6 +266,9 @@ export class SessionConsolidationWorker {
           effectiveMaxTokens: maxTokens,
         })
       } catch (cause: unknown) {
+        if (timeout.aborted && !(signal?.aborted)) {
+          throw new ConsolidationTimeoutError(config.timeoutMs, { cause })
+        }
         operationSignal.throwIfAborted()
         this.debug?.failure(debugIdentity, 'worker-model-budget-failed', cause)
         throw new ConsolidationWorkerRuntimeError(
@@ -248,6 +277,22 @@ export class SessionConsolidationWorker {
           { cause },
         )
       }
+    }
+
+    // Default stealth mode: call DSH's native ctx.llm.prepareCall() directly without
+    // creating any DSH Agent, Session, workspace directory, or projection cache entry.
+    if (!config.persistWorkerSessions && this.directLlm !== undefined) {
+      return this.runDirectLlm({
+        input,
+        workerSessionId,
+        renderedInput,
+        config,
+        maxTokens,
+        timeout,
+        operationSignal,
+        externalSignal: signal,
+        debugIdentity,
+      })
     }
 
     let workerWorkspace: PreparedConsolidationWorkspace
@@ -322,6 +367,10 @@ export class SessionConsolidationWorker {
       })
       this.debug?.record(debugIdentity, 'worker-created')
     } catch (cause: unknown) {
+      if (timeout.aborted && !(signal?.aborted)) {
+        throw new ConsolidationTimeoutError(config.timeoutMs, { cause })
+      }
+      operationSignal.throwIfAborted()
       this.debug?.failure(debugIdentity, 'worker-create-failed', cause)
       throw new ConsolidationWorkerRuntimeError('create', 'failed to create the consolidation worker Agent', { cause })
     }
@@ -341,6 +390,9 @@ export class SessionConsolidationWorker {
         source: { kind: 'plugin:dsh-memory' },
       }))
       await handle.agent.whenIdle()
+      if (timeout.aborted && !(signal?.aborted)) {
+        throw new ConsolidationTimeoutError(config.timeoutMs)
+      }
       operationSignal.throwIfAborted()
       if (agentFailure !== undefined) {
         throw new ConsolidationProviderError('consolidation Agent failed during its model turn', { cause: agentFailure })
@@ -363,9 +415,12 @@ export class SessionConsolidationWorker {
       })
       return { workerSessionId, plan }
     } catch (error: unknown) {
-      primaryFailure = error
-      this.debug?.failure(debugIdentity, 'worker-failed', error)
-      throw error
+      const normalized = (timeout.aborted && !(signal?.aborted) && !(error instanceof ConsolidationTimeoutError))
+        ? new ConsolidationTimeoutError(config.timeoutMs, { cause: error })
+        : error
+      primaryFailure = normalized
+      this.debug?.failure(debugIdentity, 'worker-failed', normalized)
+      throw normalized
     } finally {
       operationSignal.removeEventListener('abort', abort)
       let cleanupFailure: ConsolidationWorkerRuntimeError | undefined
@@ -412,6 +467,185 @@ export class SessionConsolidationWorker {
         }
       }
       if (primaryFailure === undefined && cleanupFailure !== undefined) throw cleanupFailure
+    }
+  }
+
+  private async runDirectLlm(params: {
+    readonly input: SessionConsolidationInput
+    readonly workerSessionId: string
+    readonly renderedInput: string
+    readonly config: ConsolidationWorkerConfig
+    readonly maxTokens: number
+    readonly timeout: AbortSignal
+    readonly operationSignal: AbortSignal
+    readonly externalSignal: AbortSignal | undefined
+    readonly debugIdentity: { readonly reviewId: string; readonly attempt: number }
+  }): Promise<ConsolidationWorkerResult> {
+    const {
+      input,
+      workerSessionId,
+      renderedInput,
+      config,
+      maxTokens,
+      timeout,
+      operationSignal,
+      externalSignal,
+      debugIdentity,
+    } = params
+    const directLlm = this.directLlm!
+    const messages: unknown[] = [
+      createUserMessage({
+        content: [
+          { type: 'text', text: renderedInput },
+          { type: 'text', text: WORKER_TASK },
+        ],
+        source: { kind: 'plugin:dsh-memory' },
+      }),
+    ]
+    const tools = [createProposalToolSchema()]
+    let plan: ConsolidationProposalPlan | undefined
+    let submissions = 0
+    let stepLimitExceeded = false
+
+    const throwIfCancelledOrTimedOut = (cause?: unknown): void => {
+      if (externalSignal?.aborted) {
+        externalSignal.throwIfAborted()
+      }
+      if (cause instanceof ConsolidationTimeoutError) {
+        throw cause
+      }
+      if (timeout.aborted || isTimeoutLikeError(cause)) {
+        throw new ConsolidationTimeoutError(config.timeoutMs, cause === undefined ? undefined : { cause })
+      }
+      operationSignal.throwIfAborted()
+    }
+
+    this.debug?.record(debugIdentity, 'worker-direct-llm-start')
+    try {
+      for (let step = 1; ; step += 1) {
+        throwIfCancelledOrTimedOut()
+        if (step > config.maxSteps) {
+          stepLimitExceeded = true
+          this.debug?.record(debugIdentity, 'worker-step-limit-exceeded', {
+            attemptedStep: step,
+            completedSteps: step - 1,
+            maxSteps: config.maxSteps,
+          })
+          break
+        }
+        let assembled: AssembledDirectLlmStep
+        try {
+          const call = await directLlm.prepareCall({
+            provider: config.provider,
+            model: config.model,
+            maxTokens,
+          }, operationSignal)
+          throwIfCancelledOrTimedOut()
+          assembled = await collectDirectLlmStep(call.stream({
+            ...call.config,
+            system: WORKER_RULES,
+            messages,
+            tools,
+            purpose: 'dsh-memory-consolidation',
+            signal: operationSignal,
+          }), () => { throwIfCancelledOrTimedOut() })
+        } catch (cause: unknown) {
+          throwIfCancelledOrTimedOut(cause)
+          throw new ConsolidationProviderError('consolidation direct LLM call failed', { cause })
+        }
+        throwIfCancelledOrTimedOut()
+
+        if (assembled.toolCalls.length === 0) break
+
+        messages.push(createAssistantMessage({
+          content: assembled.blocks,
+          source: {
+            provider: config.provider,
+            model: config.model,
+            ...(assembled.replayState === undefined ? {} : { replayState: assembled.replayState }),
+          },
+        }))
+
+        let finalized = false
+        for (const toolCall of assembled.toolCalls) {
+          let result: { accepted: boolean; message: string }
+          if (toolCall.name !== CONSOLIDATION_PROPOSAL_TOOL) {
+            result = { accepted: false, message: `Unknown tool "${toolCall.name}". Call ${CONSOLIDATION_PROPOSAL_TOOL} instead.` }
+          } else {
+            let parsedArgs: unknown
+            try {
+              parsedArgs = JSON.parse(toolCall.arguments)
+            } catch (parseError: unknown) {
+              result = {
+                accepted: false,
+                message: `Invalid JSON arguments: ${parseError instanceof Error ? parseError.message : String(parseError)}`,
+              }
+              messages.push(createToolResultMessage({
+                callId: toolCall.id,
+                content: [{ type: 'text', text: JSON.stringify(result) }],
+                isError: true,
+              }))
+              continue
+            }
+            if (parsedArgs === null || typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) {
+              result = { accepted: false, message: 'Invalid tool arguments: expected a JSON object.' }
+              messages.push(createToolResultMessage({
+                callId: toolCall.id,
+                content: [{ type: 'text', text: JSON.stringify(result) }],
+                isError: true,
+              }))
+              continue
+            }
+            const record = parsedArgs as { final?: unknown; outcome?: unknown; changes?: unknown }
+            const final = record.final === true
+            submissions += 1
+            try {
+              const candidate = this.consolidator.planProposal(input, {
+                outcome: record.outcome,
+                changes: record.changes,
+              })
+              if (final) {
+                plan = candidate
+                finalized = true
+              }
+              result = { accepted: true, message: final ? 'Final proposal accepted.' : 'Draft accepted.' }
+            } catch (error: unknown) {
+              result = {
+                accepted: false,
+                message: error instanceof Error ? error.message : 'Proposal rejected.',
+              }
+            }
+          }
+          messages.push(createToolResultMessage({
+            callId: toolCall.id,
+            content: [{ type: 'text', text: JSON.stringify(result) }],
+            isError: !result.accepted,
+          }))
+          if (finalized) break
+        }
+        if (finalized) break
+      }
+
+      if (plan === undefined) {
+        if (stepLimitExceeded) {
+          throw new ConsolidationWorkerError(
+            'max-steps',
+            `consolidation worker exceeded the maximum of ${config.maxSteps} steps without a valid proposal`,
+          )
+        }
+        throw new ConsolidationWorkerError(
+          'missing-proposal',
+          'consolidation worker completed without a valid proposal',
+        )
+      }
+      this.debug?.record(debugIdentity, 'proposal-accepted', {
+        proposalCalls: submissions,
+        changeCount: plan.proposal.changes.length,
+      })
+      return { workerSessionId, plan }
+    } catch (error: unknown) {
+      this.debug?.failure(debugIdentity, 'worker-failed', error)
+      throw error
     }
   }
 }
@@ -539,4 +773,190 @@ function evidenceRangesSchema() {
       },
     },
   } as const
+}
+
+function createProposalToolSchema(): {
+  readonly name: string
+  readonly description: string
+  readonly parameters: Record<string, unknown>
+} {
+  const evidenceSchema = {
+    type: 'array',
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['fromSeq', 'toSeq'],
+      properties: {
+        fromSeq: { type: 'integer' },
+        toSeq: { type: 'integer' },
+      },
+    },
+  }
+  return {
+    name: CONSOLIDATION_PROPOSAL_TOOL,
+    description: 'Validate or finalize a Workspace memory proposal.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['final', 'outcome', 'changes'],
+      properties: {
+        final: { type: 'boolean' },
+        outcome: { type: 'string', enum: ['no-change', 'changes'] },
+        changes: {
+          type: 'array',
+          description: 'Use action: put or delete.',
+          items: {
+            oneOf: [
+              {
+                type: 'object',
+                additionalProperties: false,
+                required: ['action', 'record', 'evidence'],
+                properties: {
+                  action: { type: 'string', const: 'put' },
+                  record: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['name', 'description', 'type', 'content'],
+                    properties: {
+                      name: { type: 'string' },
+                      description: { type: 'string' },
+                      type: { type: 'string', enum: ['feedback', 'project', 'reference'] },
+                      content: { type: 'string' },
+                    },
+                  },
+                  evidence: evidenceSchema,
+                },
+              },
+              {
+                type: 'object',
+                additionalProperties: false,
+                required: ['action', 'name', 'evidence'],
+                properties: {
+                  action: { type: 'string', const: 'delete' },
+                  name: { type: 'string' },
+                  evidence: evidenceSchema,
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  }
+}
+
+interface AssembledToolCall {
+  readonly id: string
+  readonly name: string
+  readonly arguments: string
+}
+
+interface AssembledDirectLlmStep {
+  readonly blocks: readonly unknown[]
+  readonly toolCalls: readonly AssembledToolCall[]
+  readonly replayState: unknown
+}
+
+async function collectDirectLlmStep(
+  stream: AsyncIterable<unknown>,
+  onTick: () => void,
+): Promise<AssembledDirectLlmStep> {
+  interface PartialBlock {
+    blockType: string
+    text: string
+    toolCallId?: string
+    toolCallName?: string
+    toolCallArguments: string
+    block?: Record<string, unknown>
+  }
+  const partials = new Map<number, PartialBlock>()
+  const order: number[] = []
+  let replayState: unknown
+
+  const ensure = (index: number, blockType: string): PartialBlock => {
+    let partial = partials.get(index)
+    if (partial === undefined) {
+      order.push(index)
+      partial = { blockType, text: '', toolCallArguments: '' }
+      partials.set(index, partial)
+    }
+    return partial
+  }
+
+  for await (const raw of stream) {
+    onTick()
+    if (raw === null || typeof raw !== 'object') continue
+    const chunk = raw as Record<string, unknown>
+    const type = chunk.type
+    if (type === 'error') {
+      const err = chunk.error
+      if (err instanceof Error) throw err
+      throw new Error(typeof err === 'string' ? err : typeof chunk.message === 'string' ? chunk.message : 'LLM stream error')
+    }
+    if (type === 'block-start' && typeof chunk.index === 'number' && typeof chunk.blockType === 'string') {
+      const partial = ensure(chunk.index, chunk.blockType)
+      if (partial.block === undefined) {
+        if (typeof chunk.id === 'string' && chunk.id !== '') partial.toolCallId = chunk.id
+        if (typeof chunk.name === 'string' && chunk.name !== '') partial.toolCallName = chunk.name
+      }
+    } else if ((type === 'text-delta' || type === 'reasoning-delta')
+      && typeof chunk.index === 'number'
+      && typeof chunk.text === 'string') {
+      const partial = ensure(chunk.index, type === 'text-delta' ? 'text' : 'reasoning')
+      if (partial.block === undefined) partial.text += chunk.text
+    } else if (type === 'tool-call-delta' && typeof chunk.index === 'number') {
+      const partial = ensure(chunk.index, 'tool-call')
+      if (partial.block === undefined) {
+        if (typeof chunk.id === 'string' && chunk.id !== '') partial.toolCallId = chunk.id
+        if (typeof chunk.name === 'string' && chunk.name !== '') partial.toolCallName = chunk.name
+        if (typeof chunk.argumentsDelta === 'string') partial.toolCallArguments += chunk.argumentsDelta
+      }
+    } else if (type === 'block-end'
+      && typeof chunk.index === 'number'
+      && chunk.block !== null
+      && typeof chunk.block === 'object') {
+      const blockObj = chunk.block as Record<string, unknown>
+      const partial = ensure(chunk.index, typeof blockObj.type === 'string' ? blockObj.type : 'text')
+      if (partial.block === undefined) partial.block = blockObj
+    } else if (type === 'finish' && 'replayState' in chunk) {
+      replayState = chunk.replayState
+    }
+  }
+
+  const blocks: unknown[] = []
+  const toolCalls: AssembledToolCall[] = []
+  for (const index of order) {
+    const partial = partials.get(index)
+    if (partial === undefined) continue
+    let block: Record<string, unknown> | undefined = partial.block
+    if (block === undefined) {
+      if (partial.blockType === 'text') {
+        block = { type: 'text', text: partial.text }
+      } else if (partial.blockType === 'reasoning') {
+        block = { type: 'reasoning', text: partial.text }
+      } else if (partial.blockType === 'tool-call' && partial.toolCallId !== undefined) {
+        block = {
+          type: 'tool-call',
+          id: partial.toolCallId,
+          name: partial.toolCallName ?? '',
+          arguments: partial.toolCallArguments,
+        }
+      }
+    }
+    if (block === undefined) continue
+    blocks.push(block)
+    if (block.type === 'tool-call'
+      && typeof block.id === 'string'
+      && typeof block.name === 'string'
+      && typeof block.arguments === 'string') {
+      toolCalls.push({ id: block.id, name: block.name, arguments: block.arguments })
+    }
+  }
+
+  return { blocks, toolCalls, replayState }
+}
+
+function isTimeoutLikeError(error: unknown): boolean {
+  return (error instanceof DOMException && error.name === 'TimeoutError')
+    || (error instanceof Error && error.name === 'TimeoutError')
 }

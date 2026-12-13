@@ -1,7 +1,7 @@
 /** Settings section for Workspace Memory, Session Consolidation, Global Memory, and preferences. */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ConsolidationQueue } from './consolidation-queue.ts'
+import { ConsolidationQueue, type ConsolidationEnqueueOptions } from './consolidation-queue.ts'
 import { ensureMemoryStyles, memorySectionCss } from './styles.ts'
 import type {
   GlobalMemoryView,
@@ -35,7 +35,11 @@ export interface MemoryApi {
   readWorkspace(workspaceId: WorkspaceId, signal?: AbortSignal): Promise<WorkspaceReadResponse>
   commitWorkspace(input: WorkspaceCommitPayload, signal?: AbortSignal): Promise<WorkspaceCommitResponse>
   listSessions(signal?: AbortSignal): Promise<SessionListResponse>
-  consolidateSession(sessionId: string, signal?: AbortSignal): Promise<SessionConsolidateResponse>
+  consolidateSession(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: ConsolidationEnqueueOptions,
+  ): Promise<SessionConsolidateResponse>
   skipSession(sessionId: string, signal?: AbortSignal): Promise<SessionConsolidateResponse>
   unskipSession(sessionId: string, signal?: AbortSignal): Promise<SessionUnskipResponse>
   readModels(signal?: AbortSignal): Promise<ConsolidationModelCatalogResponse>
@@ -122,6 +126,23 @@ export function sessionIsSkipped(session: SessionSummary): boolean {
   return session.eligible
     && session.latestReceipt?.current === true
     && session.latestReceipt.state === 'skipped'
+}
+
+export type SessionFailureKind = 'too-large' | 'timeout' | 'provider-failed' | 'failed'
+
+/** Classify a current failed consolidation receipt for badge and actionable guidance rendering. */
+export function sessionFailureKind(session: SessionSummary): SessionFailureKind | undefined {
+  if (!session.eligible || session.latestReceipt?.current !== true) return undefined
+  switch (session.latestReceipt.state) {
+    case 'evidence-too-large': return 'too-large'
+    case 'timeout': return 'timeout'
+    case 'provider-failed': return 'provider-failed'
+    case 'invalid-proposal':
+    case 'internal-error':
+      return 'failed'
+    default:
+      return undefined
+  }
 }
 
 const UNASSIGNED_SESSION_WORKSPACE = 'unassigned'
@@ -421,9 +442,9 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
     }
   }, [queueState.completedCount, refreshSessions, tab])
 
-  const consolidateSession = (sessionId: string): void => {
+  const consolidateSession = (sessionId: string, options?: ConsolidationEnqueueOptions): void => {
     setError(undefined)
-    queue.enqueue(sessionId)
+    queue.enqueue(sessionId, options)
   }
 
   const cancelQueuedSession = (sessionId: string): void => {
@@ -945,20 +966,50 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                 const cardResult = queueState.results[session.sessionId]
                 const cardError = queueState.errors[session.sessionId]
 
-                const statusLabel = sessionIsInChatConsolidated(session)
+                const isInChat = sessionIsInChatConsolidated(session)
+                const isConsolidated = sessionIsConsolidated(session)
+                const isSkipped = sessionIsSkipped(session)
+                const failureKind = sessionFailureKind(session)
+
+                const statusLabel = isInChat
                   ? t('sessionInChatConsolidated')
-                  : sessionIsConsolidated(session)
+                  : isConsolidated
                     ? t('sessionConsolidated')
-                    : sessionIsSkipped(session)
+                    : isSkipped
                       ? t('sessionSkipped')
-                      : session.eligible
-                        ? t('sessionEligible')
-                        : t(sessionReasonKey(session.reason!))
-                const statusTone = sessionIsConsolidated(session)
-                  ? 'success'
-                  : session.eligible && !sessionIsSkipped(session)
-                    ? 'accent'
-                    : 'neutral'
+                      : failureKind === 'too-large'
+                        ? t('sessionBadgeTooLarge')
+                        : failureKind === 'timeout'
+                          ? t('sessionBadgeTimeout')
+                          : failureKind === 'provider-failed'
+                            ? t('sessionBadgeProviderFailed')
+                            : failureKind === 'failed'
+                              ? t('sessionBadgeFailed')
+                              : session.eligible
+                                ? t('sessionEligible')
+                                : t(sessionReasonKey(session.reason!))
+                const statusTone = isInChat
+                  ? 'neutral'
+                  : isConsolidated
+                    ? 'success'
+                    : failureKind === 'too-large' || failureKind === 'timeout'
+                      ? 'warn'
+                      : failureKind === 'provider-failed' || failureKind === 'failed'
+                        ? 'error'
+                        : session.eligible && !isSkipped
+                          ? 'accent'
+                          : 'neutral'
+
+                const guidanceText = failureKind === 'too-large'
+                  ? t('sessionGuideTooLarge')
+                  : failureKind === 'timeout'
+                    ? t('sessionGuideTimeout')
+                    : failureKind === 'provider-failed'
+                      ? t('sessionGuideProviderFailed')
+                      : failureKind === 'failed'
+                        ? t('sessionGuideFailed')
+                        : undefined
+                const guidanceTone = failureKind === 'too-large' || failureKind === 'timeout' ? 'warn' : 'error'
 
                 const receiptSummary = session.latestReceipt === null
                   ? t('sessionNoReceipt')
@@ -967,6 +1018,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                     : t('sessionReceiptOlder', { state: t(sessionReceiptStateKey(session.latestReceipt.state)) })
 
                 const liveResultText = cardResult === undefined
+                  || (session.latestReceipt !== null && !session.latestReceipt.current)
                   ? undefined
                   : cardResult.recovered
                     ? t('sessionConsolidationRecovered', { state: t(sessionReceiptStateKey(cardResult.status)) })
@@ -1002,12 +1054,34 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                           </span>
                         ) : null}
                       </div>
+                      {guidanceText !== undefined ? (
+                        <p className="dsh-mem-session-guidance" data-tone={guidanceTone}>{guidanceText}</p>
+                      ) : null}
                       {cardError !== undefined ? <p role="alert" className="dsh-mem-alert">{cardError}</p> : null}
                     </div>
 
-                    {session.eligible && !sessionIsConsolidated(session) ? (
+                    {session.eligible && (!isConsolidated || isInChat) ? (
                       <div className="dsh-mem-session-actions">
-                        {sessionIsSkipped(session) ? (
+                        {isInChat ? (
+                          queuePosition > 0 ? (
+                            <button
+                              type="button"
+                              className="dsh-mem-btn"
+                              onClick={() => { cancelQueuedSession(session.sessionId) }}
+                            >
+                              {t('sessionQueuedCancel', { position: queuePosition })}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="dsh-mem-btn"
+                              disabled={isConsolidating || isSkipBusy}
+                              onClick={() => { consolidateSession(session.sessionId, { forceInChat: true }) }}
+                            >
+                              {isConsolidating ? t('sessionConsolidating') : t('sessionReconsolidate')}
+                            </button>
+                          )
+                        ) : isSkipped ? (
                           <button
                             type="button"
                             className="dsh-mem-btn"
@@ -1020,7 +1094,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                           <>
                             <button
                               type="button"
-                              className="dsh-mem-btn-text"
+                              className={failureKind === 'too-large' ? 'dsh-mem-btn' : 'dsh-mem-btn-text'}
                               disabled={isConsolidating || queuePosition > 0 || isSkipBusy}
                               onClick={() => { void skipSession(session.sessionId) }}
                             >
@@ -1037,11 +1111,15 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                             ) : (
                               <button
                                 type="button"
-                                className="dsh-mem-btn-accent"
+                                className={failureKind === 'too-large' ? 'dsh-mem-btn-text' : 'dsh-mem-btn-accent'}
                                 disabled={isConsolidating || isSkipBusy}
                                 onClick={() => { consolidateSession(session.sessionId) }}
                               >
-                                {isConsolidating ? t('sessionConsolidating') : t('sessionConsolidate')}
+                                {isConsolidating
+                                  ? t('sessionConsolidating')
+                                  : failureKind !== undefined
+                                    ? t('sessionRetry')
+                                    : t('sessionConsolidate')}
                               </button>
                             )}
                           </>
@@ -1238,6 +1316,7 @@ function sessionReceiptStateKey(state: SessionReceiptState): MemoryLocaleKey {
     case 'skipped': return 'sessionStateSkipped'
     case 'in-chat-committed': return 'sessionStateInChatCommitted'
     case 'cancelled': return 'sessionStateCancelled'
+    case 'timeout': return 'sessionStateTimeout'
     case 'source-changed': return 'sessionStateSourceChanged'
     case 'target-conflict': return 'sessionStateTargetConflict'
     case 'invalid-proposal': return 'sessionStateInvalidProposal'

@@ -27,6 +27,17 @@ export interface MemoryLlmCatalog {
     model: string,
     signal?: AbortSignal,
   ): Promise<{ defaultMaxTokens?: number }>
+  prepareCall?(
+    config: {
+      readonly provider: string
+      readonly model: string
+      readonly maxTokens?: number
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly config: Record<string, unknown>
+    stream(options: Record<string, unknown>): AsyncIterable<unknown>
+  }>
 }
 
 export interface ConsolidationSettingsView {

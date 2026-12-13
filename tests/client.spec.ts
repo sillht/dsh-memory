@@ -9,13 +9,20 @@ import {
   formatSessionCreatedAt,
   groupSessionsByWorkspace,
   memorySectionCss,
+  sessionFailureKind,
   sessionIsConsolidated,
   toggleExpandedDraftId,
   workspaceDraftIssue,
   type WorkspaceDraftRecord,
 } from '../src/client/MemorySection.tsx'
 import { en, zh } from '../src/client/locales.ts'
-import type { SessionConsolidateResponse, SessionSummary, WorkspaceId } from '../src/protocol.ts'
+import {
+  parseSessionConsolidatePayload,
+  parseSessionIdPayload,
+  type SessionConsolidateResponse,
+  type SessionSummary,
+  type WorkspaceId,
+} from '../src/protocol.ts'
 
 describe('Browser locale integration', () => {
   it('registers balanced dictionaries and follows the active DSH locale', () => {
@@ -514,5 +521,94 @@ describe('Workspace memory collapsible cards', () => {
     expect(en.collapseAll).toBe('Collapse all')
     expect(memorySectionCss).toContain('.dsh-mem-record-desc')
     expect(memorySectionCss).toContain('text-overflow: ellipsis')
+  })
+})
+
+describe('Failure badges, guidance, and forced in-chat reconsolidation', () => {
+  const makeSession = (state: NonNullable<SessionSummary['latestReceipt']>['state'], current = true): SessionSummary => ({
+    sessionId: 'session-1',
+    title: 'Test Session',
+    createdAt: 1_700_000_000_000,
+    workspaceId: 'ws-1' as WorkspaceId,
+    workspaceName: 'App',
+    eligible: true,
+    reason: null,
+    latestReceipt: {
+      reviewId: `review-${'a'.repeat(64)}`,
+      state,
+      attempt: 1,
+      current,
+      completedAt: '2026-12-13T12:00:00.000Z',
+    },
+  })
+
+  it('classifies current failure receipts into distinct badge and guidance kinds', () => {
+    expect(sessionFailureKind(makeSession('evidence-too-large'))).toBe('too-large')
+    expect(sessionFailureKind(makeSession('timeout'))).toBe('timeout')
+    expect(sessionFailureKind(makeSession('provider-failed'))).toBe('provider-failed')
+    expect(sessionFailureKind(makeSession('invalid-proposal'))).toBe('failed')
+    expect(sessionFailureKind(makeSession('internal-error'))).toBe('failed')
+    expect(sessionFailureKind(makeSession('committed'))).toBeUndefined()
+    expect(sessionFailureKind(makeSession('in-chat-committed'))).toBeUndefined()
+    expect(sessionFailureKind(makeSession('timeout', false))).toBeUndefined()
+  })
+
+  it('exposes warn/error tag styles, guidance copy, defined CSS tokens, and forceInChat payload/queue forwarding', async () => {
+    expect(memorySectionCss).toContain('.dsh-mem-tag[data-tone="warn"]')
+    expect(memorySectionCss).toContain('.dsh-mem-tag[data-tone="error"]')
+    expect(memorySectionCss).toContain('.dsh-mem-session-guidance')
+    // Ensure every referenced var(--mem-*) token is actually defined in .dsh-mem-page.
+    const definedTokens = new Set(Array.from(memorySectionCss.matchAll(/(--mem-[a-z0-9-]+)\s*:/gu), m => m[1]))
+    const usedTokens = new Set(Array.from(memorySectionCss.matchAll(/var\((--mem-[a-z0-9-]+)\)/gu), m => m[1]))
+    for (const token of usedTokens) {
+      expect(definedTokens.has(token), `CSS token ${token} is referenced but never defined`).toBe(true)
+    }
+
+    expect(zh.sessionBadgeTooLarge).toBe('内容过长')
+    expect(zh.sessionBadgeTimeout).toBe('整理超时')
+    expect(zh.sessionBadgeProviderFailed).toBe('模型调用失败')
+    expect(zh.sessionBadgeFailed).toBe('整理失败')
+    expect(zh.sessionGuideTooLarge).toContain('memory_update')
+    expect(zh.sessionReconsolidate).toBe('重新整理')
+    expect(en.sessionBadgeTimeout).toBe('Timed out')
+
+    expect(parseSessionConsolidatePayload({ sessionId: 's1' })).toEqual({ sessionId: 's1' })
+    expect(parseSessionConsolidatePayload({ sessionId: 's1', forceInChat: true })).toEqual({
+      sessionId: 's1',
+      forceInChat: true,
+    })
+    expect(() => parseSessionConsolidatePayload({ sessionId: 's1', forceInChat: 'yes' })).toThrow()
+    expect(parseSessionIdPayload({ sessionId: 's1' })).toEqual({ sessionId: 's1' })
+    expect(() => parseSessionIdPayload({ sessionId: 's1', forceInChat: true })).toThrow()
+
+    const received: Array<{ sessionId: string; forceInChat?: boolean }> = []
+    let releaseFirst: (() => void) | undefined
+    const queue = new ConsolidationQueue({
+      consolidateSession: async (sessionId, _signal, options) => {
+        received.push({ sessionId, ...(options?.forceInChat === undefined ? {} : { forceInChat: options.forceInChat }) })
+        if (sessionId === 's-block') {
+          await new Promise<void>(resolve => { releaseFirst = resolve })
+        }
+        return {
+          status: 'committed',
+          recovered: false,
+          reviewId: `review-${'a'.repeat(64)}`,
+          attempt: 1,
+          changeCount: 1,
+          debugLoggingEnabled: false,
+        }
+      },
+    })
+    queue.enqueue('s-block')
+    queue.enqueue('s-inchat', { forceInChat: true })
+    expect(queue.dequeue('s-inchat')).toBe(true)
+    // Re-enqueueing without options must NOT inherit the old forceInChat flag.
+    queue.enqueue('s-inchat')
+    releaseFirst!()
+    await new Promise(resolve => setTimeout(resolve, 15))
+    expect(received).toEqual([
+      { sessionId: 's-block' },
+      { sessionId: 's-inchat' },
+    ])
   })
 })

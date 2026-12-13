@@ -8,19 +8,34 @@
 
 ## 一、与原版 `hr98w/dsh-memory` 的核心差异总览
 
-| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory` (v1.3.3) |
+| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory` (v1.3.4) |
 | --- | --- | --- |
 | **全局记忆安全** | 离线会话整理可以修改 `GLOBAL.md`（容易把单项目细节污染到全局） | **三层物理锁死**（提示词 + 工具 Schema + Host 校验），离线整理只改当前工作区，全局记忆仅支持在插件设置页手动编辑，或对话中由用户明确指令触发 `memory_update` 修改 |
 | **提示词结构** | 英文提示词，底层协议与偏好混写 | **双层解耦中文提示词**：底层协议（勿改）与用户偏好（可自由调整）分离，中文优先并强调沉淀踩坑经验 |
-| **整理噪音与会话产物** | 每次整理都会写盘生成整理会话并创建 `Memory Consolidation` 工作区 | **默认隐形整理**（`1.2.0`）：内存运行、不落盘、不建工作区，并对宿主影子缓存按精确 ID 扫尾；设置页保留“保留整理审计会话”开关按需开启 |
+| **整理噪音与会话产物** | 每次整理都会写盘生成整理会话并创建 `Memory Consolidation` 工作区 | **原生直连真·无痕整理**（`1.3.4`）：默认直连 DSH `ctx.llm.prepareCall()`，不建任何临时会话、不建 `consolidator-workspace` 目录、彻底消除「未分组」与 `session_projcache` 残留；设置页保留“保留整理审计会话”开关按需开启 |
 | **整理交互效率** | 点一个会话就锁死全表按钮，必须干等 20～70 秒再点下一个 | **插件级串行排队**（`1.1.0`）：支持连点多个会话依次排队、点击取消排队，且**关闭设置页后队列在后台继续跑完** |
-| **会话管理闭环** | 缺少忽略按钮；对话内写完记忆后仍显示待整理 | 全量待整理会话支持 **忽略 / 撤销忽略**（零 token）；对话内调 `memory_update` 写工作区后自动标为 **对话内已整理** |
+| **会话管理闭环** | 缺少忽略按钮；对话内写完记忆后仍显示待整理 | 支持 **忽略 / 撤销忽略**（零 token）；仅在最后一次工作区 `memory_update` 后无新用户消息时才标为 **对话内已整理** 且保留 **重新整理** 入口；失败态区分 **内容过长 / 整理超时 / 模型调用失败 / 整理失败** 并持久化展示操作指引 |
 | **Windows 与 DSH V4 兼容** | Windows 下 `DSH_HOME`/`HOME` 为空时目录退化到 `process.cwd()`；消息 `source` 为旧版 V3 格式 | 使用 `os.homedir()` 正确定位 `~/.dsh/memory`；界面显示真实绝对日志路径；兼容 DSH Session Format V4（`plugin:dsh-memory`） |
 | **容错与防御韧性** | 模型 JSON 写坏直接失败；外部删文件/坏回执/坏配置会拖垮页面 | `MALFORMED_RESPONSE` 自动重试 1 次；`ENOENT` 优雅提示；单条坏回执跳过不拖垮列表；坏 `settings.yml` 安全回退默认配置 |
 
 ---
 
 ## 二、版本详细变更记录
+
+### [1.3.4] - 2026-12-13（原生 LLM 真·无痕整理、对话内整理精准判定与失败态指引闭环）
+
+> 关联单据：[Issue #21](https://github.com/sillht/dsh-memory/issues/21) · [Issue #22](https://github.com/sillht/dsh-memory/issues/22) · [Issue #23](https://github.com/sillht/dsh-memory/issues/23)
+
+- **为什么要改**：
+  1. 旧版无痕模式仍通过 `agents.create()` 创建顶层临时会话并落到未注册的 `consolidator-workspace`，导致 DSH 侧栏冒出/滞留「未分组」分组；同时 DSH `dsh-session-projection-cache` 在 `session/disposed` 时会异步回写，导致同步清理后磁盘仍残留 `session-memory-review-*.json`；
+  2. 原「对话内已整理」只记录曾调用过 `memory_update`，会话中段写过一次后继续多轮对话也会被误标为全覆盖并隐藏操作按钮，后半段内容永久失去整理入口；
+  3. 整理超时（`TimeoutError`）原被错误归类为 `internal-error` 或 `cancelled`，且超 256 KB / 超时 / 模型失败后离开页面再回来只显示「可整理」，缺乏醒目失败徽章与操作指引。
+- **具体改动**：
+  1. **原生 `ctx.llm.prepareCall()` 真·无痕整理**（`src/consolidation-worker.ts`、`src/consolidation-settings.ts`、`src/dsh-runtime.d.ts`、`src/index.ts`）：默认无痕模式不再调用 `agents.create()`，也不创建 `consolidator-workspace` 目录，直接走 DSH 原生 `ctx.llm.prepareCall()` + `call.stream()` 执行多轮 `memory_review_propose` 工具调用循环（仍完全使用设置页自选的模型供应商与模型 ID），彻底做到 0 会话、0「未分组」、0 `session_projcache` 残留；开启「保留整理审计会话」时保留原有 `Memory Consolidation` 工作区路径。
+  2. **「对话内已整理」精准覆盖判定与补救入口**（`src/session-catalog.ts`、`src/consolidation-receipt.ts`、`src/consolidation-runner.ts`、`src/protocol.ts`、`src/client/consolidation-queue.ts`、`src/client/MemorySection.tsx`）：提升前按事件日志（兼容 `tool/call` 与 `assistant/message`、`surfaceOp` 折叠，排除 `replace_global` 与 `isError` 失败调用）检查最后一次成功的工作区 `memory_update` 之后是否存在新的用户消息，有新消息则不误标；UI 将「对话内已整理」与离线「已整理」在视觉上区分，并保留「重新整理」按钮（通过 `forceInChat: true` 触发离线重整）。
+  3. **整理超时分类与失败态醒目指引**（`src/consolidation-worker.ts`、`src/consolidation-runner.ts`、`src/consolidation-receipt.ts`、`src/protocol.ts`、`src/client/MemorySection.tsx`、`src/client/locales.ts`、`src/client/styles.ts`）：新增 `ConsolidationTimeoutError` 与 `timeout` 终态；会话整理页对「内容过长（`evidence-too-large`）」「整理超时（`timeout`）」「模型调用失败（`provider-failed`）」「整理失败（`invalid-proposal` / `internal-error`）」展示主题化警告/错误徽章与持久化操作指引，并对超长会话突出「忽略」操作。
+
+---
 
 ### [1.3.3] - 2026-12-13（设置页 UI 全面重构与 DSH 主题变量对齐）
 

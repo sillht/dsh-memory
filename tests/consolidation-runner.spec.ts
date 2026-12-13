@@ -7,6 +7,7 @@ import { ConsolidationProposalError, parseConsolidationProposal } from '../src/c
 import {
   ConsolidationCommitCoordinator,
   ConsolidationReceiptStore,
+  createMarkerConsolidationReceipt,
 } from '../src/consolidation-receipt.ts'
 import type { ConsolidationPlanReplay } from '../src/consolidation-replay.ts'
 import {
@@ -17,6 +18,7 @@ import {
 import {
   ConsolidationEvidenceTooLargeError,
   ConsolidationProviderError,
+  ConsolidationTimeoutError,
 } from '../src/consolidation-worker.ts'
 import { workerSessionIdOf } from '../src/consolidation-identity.ts'
 import type { MemorySessionSnapshot } from '../src/host-contracts.ts'
@@ -351,5 +353,50 @@ describe('SessionConsolidationRunner', () => {
     const recovered = await runner.run('source-session')
     expect(recovered.outcome).toBe('committed')
     expect(worker.calls).toBe(1)
+  })
+
+  it('classifies ConsolidationTimeoutError as timeout and persists timeout receipt state', async () => {
+    const { worker, runner, receipts, consolidator } = await setup()
+    worker.setBehavior(async () => {
+      throw new ConsolidationTimeoutError(180_000)
+    })
+    const result = await runner.run('source-session')
+    expect(result.outcome).toBe('timeout')
+    expect(result.recovered).toBe(false)
+    const input = await consolidator.prepare('source-session')
+    expect(receipts.read(input.reviewId)?.state).toBe('timeout')
+  })
+
+  it('keeps in-chat-committed idempotent by default but allows forced reconsolidation when forceInChat is true', async () => {
+    const { worker, runner, receipts, consolidator } = await setup()
+    const input = await consolidator.prepare('source-session')
+    receipts.write(createMarkerConsolidationReceipt({
+      reviewId: input.reviewId,
+      consolidatorVersion: input.consolidatorVersion,
+      sourceSessionId: input.source.sessionId,
+      sourceRevision: input.source.revision,
+      workspaceKey: input.workspace.scope.key,
+      workspaceRevision: input.workspace.revision,
+      state: 'in-chat-committed',
+    }, '2026-12-13T00:00:00.000Z'))
+
+    const skippedRun = await runner.run('source-session')
+    expect(skippedRun.outcome).toBe('in-chat-committed')
+    expect(skippedRun.recovered).toBe(true)
+    expect(worker.calls).toBe(0)
+
+    worker.setBehavior(async (nextInput, attempt) => ({
+      workerSessionId: workerSessionIdOf(nextInput.reviewId, attempt),
+      plan: consolidator.planProposal(nextInput, validProposal()),
+    }))
+    const forcedRun = await runner.run('source-session', undefined, { forceInChat: true })
+    expect(forcedRun.outcome).toBe('committed')
+    expect(forcedRun.recovered).toBe(false)
+    expect(worker.calls).toBe(1)
+    const persisted = receipts.read(input.reviewId)
+    expect(persisted?.state).toBe('committed')
+    expect(persisted?.attempts).toHaveLength(1)
+    expect(persisted?.attempts[0]?.attempt).toBe(1)
+    expect(persisted?.coveredSeq).not.toBeNull()
   })
 })

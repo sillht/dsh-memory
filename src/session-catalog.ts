@@ -1,5 +1,6 @@
 /** Read-only Session eligibility projection for the Memory settings page. */
 
+import { foldSurface } from '@deepseek-ai/dsh-session-store'
 import type { MarkdownMemoryStore } from './memory-store.ts'
 import {
   createMarkerConsolidationReceipt,
@@ -18,13 +19,17 @@ import type {
 import type { SessionListResponse, SessionSummary } from './protocol.ts'
 import { isConsolidationWorkerSessionId } from './consolidation-identity.ts'
 
+export interface SessionCatalogPersistence extends MemorySessionSnapshotPersistence {
+  inspect?(id: string, signal?: AbortSignal): Promise<{ readonly events: readonly unknown[] }>
+}
+
 /** Builds a stable candidate list without loading complete Session event logs. */
 export class SessionCatalog {
   private readonly warnedTitleErrors = new Set<string>()
 
   constructor(
     private readonly store: MarkdownMemoryStore,
-    private readonly persistence: MemorySessionSnapshotPersistence,
+    private readonly persistence: SessionCatalogPersistence,
     private readonly agents: MemoryAgentRegistry,
     private readonly receipts?: ConsolidationReceiptStore,
     private readonly getProjections: () => {
@@ -197,6 +202,22 @@ export class SessionCatalog {
         this.inChatStore.clear(snapshot.header.id)
         continue
       }
+      if (this.persistence.inspect !== undefined) {
+        let hasSubsequentUserMessages = false
+        try {
+          const inspected = await this.persistence.inspect(snapshot.header.id, signal)
+          hasSubsequentUserMessages = hasUserMessagesAfterLastMemoryUpdate(inspected.events, marker.recordedAt)
+        } catch {
+          // Leave marker intact on transient read errors so the next refresh can re-check.
+          continue
+        }
+        if (hasSubsequentUserMessages) {
+          if (this.agents.get(snapshot.header.id) === undefined) {
+            this.inChatStore.clear(snapshot.header.id, marker.recordedAt)
+          }
+          continue
+        }
+      }
       const reviewId = reviewIdOf(this.consolidatorVersion, snapshot, scope.key)
       await this.receipts.withReviewLock(reviewId, async () => {
         if (this.receipts!.read(reviewId) !== undefined) {
@@ -258,6 +279,165 @@ function groupById(snapshots: readonly MemorySessionSnapshot[]): Map<string, Mem
 
 function duplicateIds(snapshots: readonly MemorySessionSnapshot[]): Set<string> {
   return new Set([...groupById(snapshots)].filter(([, values]) => values.length !== 1).map(([id]) => id))
+}
+
+/**
+ * Determine whether the user continued sending messages after the latest successful
+ * in-chat workspace `memory_update` call. Agent closing replies, `replace_global` calls,
+ * failed tool calls, and system/compaction events are handled accurately.
+ */
+export function hasUserMessagesAfterLastMemoryUpdate(
+  events: readonly unknown[],
+  recordedAt?: string,
+): boolean {
+  const records: Record<string, unknown>[] = []
+  for (const raw of events) {
+    if (raw !== null && typeof raw === 'object') {
+      records.push(raw as Record<string, unknown>)
+    }
+  }
+
+  // Respect surfaceOp folding/rewind when present, matching consolidation-evidence.ts.
+  const surfaceMessageEvents = records.filter(e =>
+    (e.type === 'user/message' || e.type === 'assistant/message' || e.type === 'tool/result')
+    && typeof e.seq === 'number' && Number.isSafeInteger(e.seq))
+  let effectiveSeqs: Set<number> | undefined
+  if (surfaceMessageEvents.some(e => e.surfaceOp !== undefined)) {
+    try {
+      const folded = foldSurface(records as never[])
+      effectiveSeqs = new Set(folded.nodes)
+    } catch {
+      effectiveSeqs = undefined
+    }
+  }
+
+  const toolCalls = new Map<string, { readonly name: string; readonly scope?: 'workspace' | 'global' | undefined }>()
+  let lastMemoryUpdateSeq: number | undefined
+  const userMessageEvents: Array<{ readonly seq: number; readonly timestampMs?: number }> = []
+
+  for (const event of records) {
+    const seq = typeof event.seq === 'number' && Number.isSafeInteger(event.seq) ? event.seq : undefined
+    const type = event.type
+    const data = (event.data !== null && typeof event.data === 'object')
+      ? event.data as Record<string, unknown>
+      : undefined
+
+    // 1. DSH persisted tool/call events (canonical format in real DSH logs).
+    if (type === 'tool/call') {
+      const callId = typeof data?.callId === 'string' ? data.callId : undefined
+      const name = typeof data?.name === 'string' ? data.name : undefined
+      if (callId !== undefined && name !== undefined) {
+        toolCalls.set(callId, { name, scope: inferMemoryUpdateScopeFromArgs(data?.arguments) })
+      }
+      continue
+    }
+
+    // 2. Assistant message embedded tool-call blocks (fallback / synthetic logs).
+    if (type === 'assistant/message') {
+      const message = (data?.message !== null && typeof data?.message === 'object')
+        ? data.message as Record<string, unknown>
+        : undefined
+      const content = Array.isArray(message?.content) ? message.content : []
+      for (const block of content) {
+        if (block === null || typeof block !== 'object') continue
+        const rec = block as Record<string, unknown>
+        if (rec.type === 'tool-call' && typeof rec.id === 'string' && typeof rec.name === 'string') {
+          toolCalls.set(rec.id, { name: rec.name, scope: inferMemoryUpdateScopeFromArgs(rec.arguments) })
+        }
+      }
+      continue
+    }
+
+    if (type === 'tool/result' && seq !== undefined) {
+      if (effectiveSeqs !== undefined && !effectiveSeqs.has(seq)) continue
+      const message = (data?.message !== null && typeof data?.message === 'object')
+        ? data.message as Record<string, unknown>
+        : undefined
+      if (data?.error !== undefined || message?.isError === true) continue
+      const source = (message?.source !== null && typeof message?.source === 'object')
+        ? message.source as Record<string, unknown>
+        : undefined
+      const callId = typeof source?.callId === 'string'
+        ? source.callId
+        : typeof message?.toolCallId === 'string'
+          ? message.toolCallId
+          : undefined
+      const callInfo = callId === undefined ? undefined : toolCalls.get(callId)
+      if (callInfo?.name === 'memory_update') {
+        const resultScope = callInfo.scope ?? inferMemoryUpdateScopeFromResult(message?.content)
+        if (resultScope === 'global') continue
+        if (lastMemoryUpdateSeq === undefined || seq > lastMemoryUpdateSeq) {
+          lastMemoryUpdateSeq = seq
+        }
+      }
+      continue
+    }
+
+    if (type === 'user/message' && seq !== undefined) {
+      if (effectiveSeqs !== undefined && !effectiveSeqs.has(seq)) continue
+      const source = (data?.source !== null && typeof data?.source === 'object')
+        ? data.source as Record<string, unknown>
+        : undefined
+      if (source?.kind === 'user') {
+        const timestampMs = normalizeTimestampMs(event.timestamp)
+        userMessageEvents.push(timestampMs === undefined ? { seq } : { seq, timestampMs })
+      }
+    }
+  }
+
+  if (lastMemoryUpdateSeq !== undefined) {
+    return userMessageEvents.some(entry => entry.seq > lastMemoryUpdateSeq)
+  }
+
+  if (recordedAt !== undefined) {
+    const recordedMs = Date.parse(recordedAt)
+    if (Number.isFinite(recordedMs)) {
+      return userMessageEvents.some(entry => entry.timestampMs !== undefined && entry.timestampMs > recordedMs)
+    }
+  }
+
+  return false
+}
+
+function inferMemoryUpdateScopeFromArgs(rawArgs: unknown): 'workspace' | 'global' | undefined {
+  let parsed: unknown = rawArgs
+  if (typeof rawArgs === 'string') {
+    try {
+      parsed = JSON.parse(rawArgs)
+    } catch {
+      return undefined
+    }
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+  const change = (parsed as Record<string, unknown>).change
+  if (change === null || typeof change !== 'object' || Array.isArray(change)) return undefined
+  const action = (change as Record<string, unknown>).action
+  if (action === 'update_workspace') return 'workspace'
+  if (action === 'replace_global') return 'global'
+  return undefined
+}
+
+function inferMemoryUpdateScopeFromResult(content: unknown): 'workspace' | 'global' | undefined {
+  if (!Array.isArray(content)) return undefined
+  for (const block of content) {
+    if (block === null || typeof block !== 'object') continue
+    const text = (block as Record<string, unknown>).text
+    if (typeof text !== 'string') continue
+    if (text.includes('"scope":"global"') || text.includes('"scope": "global"')) return 'global'
+    if (text.includes('"scope":"workspace"') || text.includes('"scope": "workspace"')) return 'workspace'
+  }
+  return undefined
+}
+
+function normalizeTimestampMs(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return value < 1e12 ? value * 1000 : value
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return undefined
 }
 
 function uniqueById(snapshots: readonly MemorySessionSnapshot[]): MemorySessionSnapshot[] {

@@ -29,6 +29,7 @@ export type ConsolidationReceiptState =
   | 'skipped'
   | 'in-chat-committed'
   | 'cancelled'
+  | 'timeout'
   | 'source-changed'
   | 'target-conflict'
   | 'invalid-proposal'
@@ -641,7 +642,7 @@ function requireExactKeys(record: Record<string, unknown>, keys: readonly string
 function isReceiptState(value: unknown): value is ConsolidationReceiptState {
   return value === 'committing' || value === 'committed' || value === 'no-change'
     || value === 'skipped' || value === 'in-chat-committed'
-    || value === 'cancelled' || value === 'source-changed' || value === 'target-conflict'
+    || value === 'cancelled' || value === 'timeout' || value === 'source-changed' || value === 'target-conflict'
     || value === 'invalid-proposal' || value === 'provider-failed' || value === 'evidence-too-large'
     || value === 'internal-error'
 }
@@ -709,9 +710,12 @@ export class InChatConsolidationStore {
     return this.readAll().get(sessionId)
   }
 
-  clear(sessionId: string): void {
+  clear(sessionId: string, expectedRecordedAt?: string): void {
     const all = this.readAll()
-    if (!all.delete(sessionId)) return
+    const existing = all.get(sessionId)
+    if (existing === undefined) return
+    if (expectedRecordedAt !== undefined && existing.recordedAt !== expectedRecordedAt) return
+    all.delete(sessionId)
     this.writeAll(all)
   }
 
