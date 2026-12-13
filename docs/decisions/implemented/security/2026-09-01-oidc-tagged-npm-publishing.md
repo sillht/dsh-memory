@@ -1,5 +1,7 @@
 # OIDC tagged npm publishing
 
+> **Status: Superseded (Disabled in DSH Memory Lite)** — 上游 `hr98w/dsh-memory` 的 `.github/workflows/publish.yml` OIDC 自动发布 workflow 已在 **DSH Memory Lite**（`sillht/dsh-memory-lite`）中移除；本仓库统一采用本地手工 `npm publish` + 2FA 发布（见 [development.md](../../../development.md#发布与分发)），避免推送 tag 误触发或受上游仓库条件锁定。以下为上游历史决策记录。
+
 ## Problem
 
 Publishing from a maintainer workstation requires interactive npm credentials and makes releases difficult to reproduce. Publishing on every `main` update is unsafe because npm versions are immutable and ordinary commits are not necessarily releases.

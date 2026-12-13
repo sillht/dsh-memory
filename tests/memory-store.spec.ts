@@ -531,4 +531,28 @@ describe('MarkdownMemoryStore', () => {
     expect(trimmed.operation).toBe('update')
     expect((await memory.readGlobal()).content).toBe('# Global Memory\n')
   })
+
+  it('isolates a corrupted Workspace directory during listWorkspaces so healthy Workspaces remain visible', async () => {
+    const memory = store()
+    memory.initialize()
+    const healthyScope = memory.scopeForCwd('/work/healthy-ws')
+    const corruptScope = memory.scopeForCwd('/work/corrupt-ws')
+    const empty = await memory.readWorkspace(healthyScope)
+    await memory.commitWorkspace({
+      scope: healthyScope,
+      expectedRevision: empty.revision,
+      changes: [{ action: 'put', record: {
+        name: 'good-note',
+        description: 'Healthy record.',
+        type: 'project',
+        content: 'Healthy.\n',
+      } }],
+    })
+    mkdirSync(corruptScope.directory, { recursive: true })
+    writeFileSync(join(corruptScope.directory, 'broken.md'), 'not-valid-frontmatter', 'utf8')
+
+    const listed = memory.listWorkspaces()
+    expect(listed.workspaces).toHaveLength(1)
+    expect(listed.workspaces[0]?.displayName).toBe('healthy-ws')
+  })
 })

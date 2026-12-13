@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://badgen.net/badge/version/1.4.0/2563EB" alt="version 1.4.0" />
+  <img src="https://badgen.net/badge/version/1.4.1/2563EB" alt="version 1.4.1" />
   <img src="https://badgen.net/badge/DSH/%3E%3D0.3.0-rc.1/3B82F6" alt="DSH >=0.3.0-rc.1" />
   <img src="https://badgen.net/badge/license/MIT/10B981" alt="MIT license" />
 </p>
@@ -78,7 +78,7 @@ dsh plugin --profile web add @sillht/dsh-memory-lite
 
 ```sh
 # Option A: offline tarball
-dsh plugin add ./sillht-dsh-memory-lite-1.4.0.tgz
+dsh plugin add ./sillht-dsh-memory-lite-1.4.1.tgz
 
 # Option B: build from source
 pnpm install

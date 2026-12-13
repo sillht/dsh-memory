@@ -42,7 +42,7 @@ $DSH_HOME/memory/
         └── <memory-name>.md
 ```
 
-`GLOBAL.md` 是一份完整 Markdown，建议使用 `User Profile`、`User Preferences` 和 `General Tips` 三个章节。单个项目里的观察不能自动提升为 Global。
+`GLOBAL.md` 是一份完整 Markdown，默认包含 `User Profile` 和 `User Preferences` 两个章节。单个项目里的观察不能自动提升为 Global。
 
 Workspace key 由 `path.resolve(cwd)` 的 basename slug 和路径 SHA-256 前 16 位组成。它不调用 `realpath`，所以 symlink 别名和移动后的目录属于新 Workspace；迁移与合并留给后续能力。
 
@@ -171,10 +171,10 @@ Memory 是 DSH Settings 中独立 section，包含：
 
 | 页面 | 职责 |
 |---|---|
-| 全局记忆 | 编辑完整 `GLOBAL.md`，使用 revision 保存 |
-| 工作区记忆 | 浏览 Workspace、索引和详细记录（默认折叠为单行摘要，支持按需展开编辑与全部展开/折叠），批量提交 mutation |
+| 工作区记忆 | 浏览 Workspace、索引（工具栏「查看索引」抽屉）和详细记录（默认折叠为单行摘要，支持按需展开编辑与全部展开/折叠），批量提交 mutation |
 | 会话整理 | 先选择 Workspace，再按标题浏览稳定顶层 Session（自动排除子 Agent / 侧边会话，分叉会话保留并标记），支持点击排队串行整理、取消/清空排队、忽略/撤销忽略并查看 receipt；内部整理 Workspace 不显示且不能作为来源 |
-| 设置 | 从 DSH 已激活的文本模型中选择整理模型，并按需开启详细 Debug 日志与「保留整理审计会话」（默认均关闭）；凭据和每个 route 的模型能力仍由 DSH 管理 |
+| 全局记忆 | 编辑完整 `GLOBAL.md`，使用 revision 保存 |
+| 设置 | 从 DSH 已激活的文本模型中选择整理模型，查看并一键复制本机记忆目录，并按需开启详细 Debug 日志与「保留整理审计会话」（默认均关闭）；凭据和每个 route 的模型能力仍由 DSH 管理 |
 
 页面顶部另有只读状态摘要，展示启用状态、工作区数量与全局记忆估算 token（本机记忆目录路径在「设置」页展示并支持一键复制）；错误与最近操作结果在当前页面就地显示。
 
@@ -210,7 +210,7 @@ Session 标题是 DSH Session 日志中最新 `session/title` 事件的派生视
 
 - 单 npm Bundle（`@sillht/dsh-memory-lite`），包含 Host、Browser、Markdown Store 和 Consumers；
 - Global/Workspace Markdown、动态 context、Agentic Search 和 scope 受限写入；
-- 主题自适应极简设置页 UI（全局记忆、工作区记忆、会话整理、设置）；
+- 主题自适应极简设置页 UI（工作区记忆、会话整理、全局记忆、设置）；
 - 默认无痕的原生 `ctx.llm.prepareCall()` 手动排队整理与 receipt（可选审计模式）；
 - 完整的单元、协议与 Host/Browser 组合测试。
 

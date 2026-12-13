@@ -236,4 +236,20 @@ describe('SessionConsolidator input preparation', () => {
       message: expect.stringContaining('log file is missing'),
     })
   })
+
+  it('normalizes non-canonical cwd values before comparing in assertSourceStable', async () => {
+    const store = createStore()
+    const nonCanonicalCwd = process.platform === 'win32'
+      ? 'C:/work/project-alpha/'
+      : '/work/project-alpha/'
+    const source = snapshot('source:a', nonCanonicalCwd)
+    const logical = inspection(nonCanonicalCwd)
+    const consolidator = new SessionConsolidator(store, {
+      async listSnapshots() { return [source] },
+      async inspect() { return logical },
+    }, { get() { return undefined } })
+
+    const prepared = await consolidator.prepare('source-session')
+    await expect(consolidator.assertSourceStable(prepared)).resolves.toBeUndefined()
+  })
 })

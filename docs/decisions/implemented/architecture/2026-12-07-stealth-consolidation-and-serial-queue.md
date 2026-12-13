@@ -1,5 +1,7 @@
 # 默认无痕整理与插件级串行排队队列
 
+> **Status: Partially Superseded** — 插件级串行排队队列继续沿用；临时 Agent + `consolidation-cleanup.ts` 清理机制已在 v1.3.4 被原生 `ctx.llm.prepareCall()` 真·无痕直连取代（仅在不支持 `prepareCall` 的宿主上作为 fallback 保留），详见 [2026-12-13-direct-llm-stealth-inchat-coverage-and-failure-ux.md](2026-12-13-direct-llm-stealth-inchat-coverage-and-failure-ux.md)。
+
 - 日期：2026-12-07
 - 状态：已实现（`@sillht/dsh-memory` v1.1.0 – v1.2.1）
 

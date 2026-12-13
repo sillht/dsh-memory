@@ -1,5 +1,7 @@
 # Multi-step Global and Workspace consolidation
 
+> **Status: Partially Superseded** — Multi-step `memory_review_propose` with `final` remains active, while offline consolidation mutation of `GLOBAL.md` (`replace-global`) was disabled in [2026-12-06-skip-undo-and-in-chat-marker.md](../feature/2026-12-06-skip-undo-and-in-chat-marker.md) (offline consolidation updates Workspace memory only).
+
 ## Problem
 
 The original worker allowed one Provider request and one Workspace-only proposal. It could not correct an invalid draft, refine a proposal through tool feedback, or preserve durable cross-project preferences in Global memory.

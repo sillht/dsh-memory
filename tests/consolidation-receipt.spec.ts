@@ -277,6 +277,29 @@ completedAt: 2026-08-31T00:00:00.000Z
     await expect(coordinator.commit(request)).rejects.toMatchObject({ code: 'unstable' })
     expect(receipts.read(request.input.reviewId)).toBeUndefined()
   })
+
+  it('rejects any plan attempting to modify GLOBAL.md at commit coordinator depth and ignores concurrent GLOBAL.md edits during Workspace consolidation', async () => {
+    const { coordinator, request, store } = await setup()
+    const forgedPlan = {
+      ...request.plan,
+      globalPreview: {
+        ...request.plan.globalPreview,
+        changed: true,
+        content: '# Forged Global\n',
+      },
+    }
+    await expect(coordinator.commit({ ...request, plan: forgedPlan }))
+      .rejects.toThrow(/cannot modify GLOBAL\.md/u)
+
+    // User edits GLOBAL.md while a Workspace-only consolidation is in flight; Workspace commit must still succeed.
+    const currentGlobal = await store.readGlobal()
+    await store.commitGlobal({
+      expectedRevision: currentGlobal.revision,
+      content: `${currentGlobal.content}\n- User edited global during consolidation.\n`,
+    })
+    const committed = await coordinator.commit(request)
+    expect(committed).toMatchObject({ outcome: 'committed', recovered: false })
+  })
 })
 
 describe('ConsolidationReceiptStore', () => {

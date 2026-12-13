@@ -169,16 +169,29 @@ export function apply(ctx: Context, config: Config = {}): void {
   })
 
   ctx.inject(['systemPrompt'], (promptCtx) => {
-    promptCtx.systemPrompt.section({ name: 'dsh-memory:rules', order: 50, text: MEMORY_RULES })
-    promptCtx.systemPrompt.context({
-      name: 'dsh-memory:context',
-      order: 50,
-      text: context => observations.render(context.agent),
-    })
+    promptCtx.effect(() => {
+      const disposeSection = promptCtx.systemPrompt.section({ name: 'dsh-memory:rules', order: 50, text: MEMORY_RULES })
+      const disposeContext = promptCtx.systemPrompt.context({
+        name: 'dsh-memory:context',
+        order: 50,
+        text: context => observations.render(context.agent),
+      })
+      return () => {
+        if (typeof disposeContext === 'function') disposeContext()
+        if (typeof disposeSection === 'function') disposeSection()
+      }
+    }, 'dsh-memory: system prompt')
   })
 
   ctx.inject(['tools'], (toolCtx) => {
-    toolCtx.tools.register(createMemoryUpdateTool(store, observations, inChatMarkers))
+    toolCtx.effect(() => {
+      const disposeTool = toolCtx.tools.register(
+        createMemoryUpdateTool(store, observations, inChatMarkers, message => ctx.logger.warn(message)),
+      )
+      return () => {
+        if (typeof disposeTool === 'function') disposeTool()
+      }
+    }, 'dsh-memory: memory_update tool')
   })
 
   ctx.inject(['sessionPersistence', 'agents'], (sessionCtx) => {
@@ -303,6 +316,7 @@ function createMemoryUpdateTool(
   store: MarkdownMemoryStore,
   observations: MemoryObservationRegistry,
   inChatMarkers?: InChatConsolidationStore,
+  warn?: (message: string) => void,
 ): unknown {
   return defineTool({
     name: 'memory_update',
@@ -399,7 +413,12 @@ function createMemoryUpdateTool(
         observations.advanceWorkspace(agent!, scope, expectedRevision, result.revision)
         const sessionId = agent?.session.id ?? agent?.session.header.id
         if (typeof sessionId === 'string' && sessionId.trim() !== '') {
-          inChatMarkers?.record(sessionId, scope.key)
+          try {
+            inChatMarkers?.record(sessionId, scope.key)
+          } catch (markerError: unknown) {
+            const detail = markerError instanceof Error ? markerError.message : String(markerError)
+            warn?.(`dsh-memory: failed to record in-chat marker for Session ${sessionId}: ${detail}`)
+          }
         }
         return { status: 'committed', scope: 'workspace', change_count: changes.length }
       } catch (error: unknown) {

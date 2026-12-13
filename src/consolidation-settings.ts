@@ -1,7 +1,7 @@
 /** Persistent consolidation preferences and active DSH model catalog projection. */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parse, stringify } from 'yaml'
 import type { ConsolidationWorkerConfig } from './consolidation-worker.ts'
@@ -98,8 +98,20 @@ export class ConsolidationSettingsStore {
     }
     mkdirSync(dirname(this.path), { recursive: true })
     const temporary = `${this.path}.tmp-${process.pid}-${randomUUID()}`
-    writeFileSync(temporary, serializeSettings(settings), { encoding: 'utf8', mode: 0o600 })
-    renameSync(temporary, this.path)
+    let renamed = false
+    try {
+      writeFileSync(temporary, serializeSettings(settings), { encoding: 'utf8', mode: 0o600 })
+      renameSync(temporary, this.path)
+      renamed = true
+    } finally {
+      if (!renamed) {
+        try {
+          rmSync(temporary, { force: true })
+        } catch {
+          // Preserve the original failure if temporary cleanup also fails.
+        }
+      }
+    }
     return { status: 'committed', revision: settingsRevision(settings) }
   }
 }
@@ -114,11 +126,14 @@ export async function readConsolidationModelCatalog(
     try {
       const models = (await llm.listModels(provider.id))
         .filter(model => model.inputModalities === undefined || model.inputModalities.includes('text'))
-        .map(model => ({
-          id: model.id,
-          name: model.name,
-          ...(model.description === undefined ? {} : { description: model.description }),
-        }))
+        .map((model) => {
+          const description = typeof model.description === 'string' ? model.description.trim() : ''
+          return {
+            id: model.id,
+            name: model.name,
+            ...(description === '' ? {} : { description }),
+          }
+        })
       return { provider: { id: provider.id, name: provider.name, models }, failure: undefined }
     } catch (error: unknown) {
       return {

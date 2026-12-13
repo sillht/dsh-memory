@@ -1,5 +1,7 @@
 # Session Workspace navigation and titles
 
+> **Status: Partially Superseded** — Opaque Workspace grouping and `session/title`-backed titles remain active, but cold-title lookup moved from `sessionProjectionCache.cachedSnapshot()` to `sessionData.getStatesFromCache(header, ['title'], ...)` in [2026-12-13-dsh-0.3-compat-and-session-filtering.md](../bug-fix/2026-12-13-dsh-0.3-compat-and-session-filtering.md), and the Settings UI switched from a left sidebar to top horizontal Workspace pills in v1.3.3.
+
 ## Problem
 
 A flat Session list becomes difficult to scan across many projects. Workspace display names can collide, some persisted Sessions have no safe Workspace association, and deriving a title by loading or guessing from ordinary messages would add cost and duplicate DSH semantics.

@@ -1,5 +1,7 @@
 # Dedicated consolidation Session Workspace
 
+> **Status: Partially Superseded** — Since v1.3.4 ([2026-12-13-direct-llm-stealth-inchat-coverage-and-failure-ux.md](2026-12-13-direct-llm-stealth-inchat-coverage-and-failure-ux.md)), default stealth mode calls `ctx.llm.prepareCall()` directly without creating `consolidator-workspace` or any worker Session; this dedicated workspace is now created only when `persistWorkerSessions: true` (audit mode) is enabled or on fallback hosts.
+
 ## Problem
 
 The one-shot consolidation worker originally copied the source Session cwd into its own header. This made the audit Session readable through DSH history, but its physical log was stored beside normal project Sessions. Because the plugin created the Agent directly instead of using the normal Session controller, the worker was also not attached to a native DSH Workspace and appeared as ungrouped in the UI.

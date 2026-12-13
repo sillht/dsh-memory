@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { apply, inject, type BrowserContext } from '../src/client/index.ts'
 import { ConsolidationQueue } from '../src/client/consolidation-queue.ts'
@@ -8,7 +10,10 @@ import {
   formatApproxTokens,
   formatSessionCreatedAt,
   groupSessionsByWorkspace,
+  isCurrentTabDirty,
   memorySectionCss,
+  resolveDebugLogPath,
+  resolveSessionStatusBadge,
   sessionFailureKind,
   sessionIsConsolidated,
   toggleExpandedDraftId,
@@ -29,6 +34,7 @@ describe('Browser locale integration', () => {
     let active: 'zh' | 'en' = 'en'
     let registered: { readonly zh: Readonly<Record<string, string>>; readonly en: Readonly<Record<string, string>> } | undefined
     let registration: Parameters<BrowserContext['slots']['register']>[0] | undefined
+    let effectLabel: string | undefined
 
     const ctx: BrowserContext = {
       connection: {
@@ -57,18 +63,22 @@ describe('Browser locale integration', () => {
           return () => undefined
         },
       },
-      effect(callback) { callback() },
+      effect(callback, label) {
+        effectLabel = label
+        callback()
+      },
     }
 
     apply(ctx)
 
     expect(inject).toContain('locale')
+    expect(effectLabel).toBe('dsh-memory-lite: settings dictionaries')
     expect(Object.keys(registered?.en ?? {})).toEqual(Object.keys(registered?.zh ?? {}))
     expect(registration?.locale).toBe('settings.memory')
     expect(registration?.label()).toBe('Memory')
     active = 'zh'
     expect(registration?.label()).toBe('记忆')
-    expect(ctx.locale.bind('settings.memory')('bytes', { count: 12 })).toBe('12 字节')
+    expect(ctx.locale.bind('settings.memory')('workspaceSummaryCount', { count: 12 })).toBe('12 个工作区')
     expect(zh.globalTab).toBe('全局记忆')
     expect(zh.workspacesTab).toBe('工作区记忆')
     expect(zh.sessionsTab).toBe('会话整理')
@@ -76,6 +86,16 @@ describe('Browser locale integration', () => {
     expect(zh.sessionReceiptCurrent).toBe('上次整理：{state}')
     expect(zh.sessionConsolidationNoChange).toBe('整理完成：没有发现新的长期记忆')
     expect(zh.sessionConsolidationRecovered).toBe('无需重复整理：{state}')
+  })
+
+  it('keeps every locale key actively referenced with zero dead keys', () => {
+    const clientSources = [
+      readFileSync(fileURLToPath(new URL('../src/client/MemorySection.tsx', import.meta.url)), 'utf8'),
+      readFileSync(fileURLToPath(new URL('../src/client/index.ts', import.meta.url)), 'utf8'),
+    ].join('\n')
+    const dynamicTabKeys = new Set(['workspacesTab', 'sessionsTab', 'globalTab', 'settingsTab'])
+    const unusedKeys = Object.keys(en).filter(key => !dynamicTabKeys.has(key) && !clientSources.includes(`'${key}'`))
+    expect(unusedKeys).toEqual([])
   })
 })
 
@@ -142,13 +162,17 @@ describe('Memory section DSH theme tokens and responsive layout', () => {
     expect(memorySectionCss).toContain('.dsh-mem-chevron-btn[data-expanded="true"]')
     expect(memorySectionCss).toContain('.dsh-mem-save-badge[data-dirty="true"]')
     expect(memorySectionCss).toContain('.dsh-mem-switch[data-checked="true"]')
+    expect(memorySectionCss).toContain('--mem-success-soft')
+    expect(memorySectionCss).toContain('@media (prefers-color-scheme: dark)')
+    expect(memorySectionCss).toContain('.dsh-mem-setting-help-inline')
   })
 
   it('uses updated Chinese copy for Global help, model fields, and memory directory', () => {
     expect(zh.modelProvider).toBe('模型供应商')
     expect(zh.modelName).toBe('模型ID')
     expect(zh.root).toBe('记忆目录')
-    expect(zh.globalHelp).toContain('memory_update')
+    expect(zh.globalHelp).toContain('要求 DSH 将')
+    expect(zh.globalHelp).toContain('DSH 会自动调用 memory_update')
     expect(zh.globalApproxTokens).toContain('tokens')
   })
 })
@@ -164,6 +188,26 @@ describe('Memory Workspace Browser API', () => {
         rpc: {
           async call(_channel, endpoint, payload) {
             calls.push({ endpoint, payload })
+            if (endpoint === 'status') {
+              return { ok: true, value: {
+                enabled: true,
+                root: '/tmp/dsh-memory',
+                globalBytes: 42,
+                workspaceCount: 1,
+              } }
+            }
+            if (endpoint === 'global/read') {
+              return { ok: true, value: {
+                content: '# Global\n',
+                revision: 'sha256:global-read',
+              } }
+            }
+            if (endpoint === 'global/replace') {
+              return { ok: true, value: {
+                status: 'committed',
+                revision: 'sha256:global-committed',
+              } }
+            }
             if (endpoint === 'workspaces/list') {
               return { ok: true, value: { workspaces: [{
                 workspaceId,
@@ -212,6 +256,19 @@ describe('Memory Workspace Browser API', () => {
                 debugLoggingEnabled: false,
               } }
             }
+            if (endpoint === 'sessions/skip') {
+              return { ok: true, value: {
+                status: 'skipped',
+                recovered: false,
+                reviewId: `review-${'b'.repeat(64)}`,
+                attempt: 0,
+                changeCount: 0,
+                debugLoggingEnabled: false,
+              } }
+            }
+            if (endpoint === 'sessions/unskip') {
+              return { ok: true, value: { reviewId: `review-${'b'.repeat(64)}`, unskipped: true } }
+            }
             if (endpoint === 'models/read') {
               return { ok: true, value: {
                 available: true,
@@ -245,6 +302,13 @@ describe('Memory Workspace Browser API', () => {
     apply(ctx)
     const api = registration?.inject().api
     if (api === undefined) throw new Error('expected Memory settings API')
+    await expect(api.status()).resolves.toMatchObject({ enabled: true, workspaceCount: 1 })
+    const globalView = await api.readGlobal()
+    expect(globalView).toMatchObject({ content: '# Global\n', revision: 'sha256:global-read' })
+    await expect(api.replaceGlobal({
+      expectedRevision: globalView.revision,
+      content: '# Updated Global\n',
+    })).resolves.toEqual({ status: 'committed', revision: 'sha256:global-committed' })
     const list = await api.listWorkspaces()
     expect(list).toMatchObject({ workspaces: [{ workspaceId, recordCount: 1 }] })
     const read = await api.readWorkspace(list.workspaces[0]!.workspaceId)
@@ -262,13 +326,31 @@ describe('Memory Workspace Browser API', () => {
       status: 'no-change',
       attempt: 1,
     })
+    await expect(api.consolidateSession('session-browser', undefined, { forceInChat: true })).resolves.toMatchObject({
+      status: 'no-change',
+      attempt: 1,
+    })
+    await expect(api.skipSession('session-browser')).resolves.toMatchObject({
+      status: 'skipped',
+      attempt: 0,
+    })
+    await expect(api.unskipSession('session-browser')).resolves.toEqual({
+      reviewId: `review-${'b'.repeat(64)}`,
+      unskipped: true,
+    })
     const models = await api.readModels()
     expect(models).toMatchObject({ selection: { provider: 'deepseek-official' } })
     await expect(api.selectModel({
       expectedRevision: models.revision, provider: 'deepseek-official', model: 'deepseek-v4-flash',
-      debugEnabled: true,
+      debugEnabled: true, persistWorkerSessions: true,
     })).resolves.toEqual({ status: 'committed', revision: 'sha256:selected' })
     expect(calls).toEqual([
+      { endpoint: 'status', payload: {} },
+      { endpoint: 'global/read', payload: {} },
+      {
+        endpoint: 'global/replace',
+        payload: { expectedRevision: 'sha256:global-read', content: '# Updated Global\n' },
+      },
       { endpoint: 'workspaces/list', payload: {} },
       { endpoint: 'workspace/read', payload: { workspaceId } },
       {
@@ -281,6 +363,9 @@ describe('Memory Workspace Browser API', () => {
       },
       { endpoint: 'sessions/list', payload: {} },
       { endpoint: 'sessions/consolidate', payload: { sessionId: 'session-browser' } },
+      { endpoint: 'sessions/consolidate', payload: { sessionId: 'session-browser', forceInChat: true } },
+      { endpoint: 'sessions/skip', payload: { sessionId: 'session-browser' } },
+      { endpoint: 'sessions/unskip', payload: { sessionId: 'session-browser' } },
       { endpoint: 'models/read', payload: {} },
       {
         endpoint: 'models/select',
@@ -289,9 +374,34 @@ describe('Memory Workspace Browser API', () => {
           provider: 'deepseek-official',
           model: 'deepseek-v4-flash',
           debugEnabled: true,
+          persistWorkerSessions: true,
         },
       },
     ])
+  })
+
+  it('surfaces RPC errors with code and message', async () => {
+    let registration: Parameters<BrowserContext['slots']['register']>[0] | undefined
+    const ctx: BrowserContext = {
+      connection: {
+        isLoopback: true,
+        rpc: {
+          call: async () => ({ ok: false, error: { code: 'bad-request', message: 'loopback only', details: {} } }),
+        },
+      },
+      locale: {
+        register: () => () => undefined,
+        bind: () => key => en[key],
+      },
+      slots: {
+        inject(_name, callback) { callback() },
+        register(options) { registration = options; return () => undefined },
+      },
+      effect(callback) { callback() },
+    }
+    apply(ctx)
+    const api = registration!.inject().api
+    await expect(api.status()).rejects.toThrow('bad-request: loopback only')
   })
 })
 
@@ -492,6 +602,32 @@ describe('ConsolidationQueue', () => {
     expect(firstMount.queue).toBeInstanceOf(ConsolidationQueue)
     expect(secondMount.queue).toBe(firstMount.queue)
   })
+
+  it('preserves previous snapshot immutability when enqueue or recordResult clears prior entries', async () => {
+    const queue = new ConsolidationQueue({
+      consolidateSession: async (sessionId) => {
+        if (sessionId === 's-err') throw new Error('boom')
+        return okResult(sessionId)
+      },
+    })
+
+    queue.enqueue('s-err')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const afterError = queue.getSnapshot()
+    expect(afterError.errors['s-err']).toBe('boom')
+
+    queue.recordResult('s-err', okResult('s-err'))
+    const afterRecord = queue.getSnapshot()
+    expect(afterError.errors['s-err']).toBe('boom')
+    expect(afterRecord.errors['s-err']).toBeUndefined()
+    expect(afterRecord.results['s-err']?.status).toBe('committed')
+
+    queue.enqueue('s-err')
+    const afterReenqueue = queue.getSnapshot()
+    expect(afterRecord.results['s-err']?.status).toBe('committed')
+    expect(afterReenqueue.results['s-err']).toBeUndefined()
+    await new Promise(resolve => setTimeout(resolve, 10))
+  })
 })
 
 describe('Workspace memory collapsible cards', () => {
@@ -600,6 +736,7 @@ describe('Failure badges, guidance, and forced in-chat reconsolidation', () => {
       },
     })
     queue.enqueue('s-block')
+    queue.enqueue('s-force', { forceInChat: true })
     queue.enqueue('s-inchat', { forceInChat: true })
     expect(queue.dequeue('s-inchat')).toBe(true)
     // Re-enqueueing without options must NOT inherit the old forceInChat flag.
@@ -608,7 +745,97 @@ describe('Failure badges, guidance, and forced in-chat reconsolidation', () => {
     await new Promise(resolve => setTimeout(resolve, 15))
     expect(received).toEqual([
       { sessionId: 's-block' },
+      { sessionId: 's-force', forceInChat: true },
       { sessionId: 's-inchat' },
     ])
+  })
+})
+
+describe('MemorySection presentation and boundary guards', () => {
+  const makeEligibleSession = (
+    latestReceipt: SessionSummary['latestReceipt'] = null,
+  ): SessionSummary => ({
+    sessionId: 'session-boundary',
+    title: 'Boundary Session',
+    createdAt: 1_700_000_000_000,
+    workspaceId: 'ws-1' as WorkspaceId,
+    workspaceName: 'App',
+    eligible: true,
+    reason: null,
+    latestReceipt,
+  })
+
+  const makeIneligibleSession = (
+    reason: Extract<SessionSummary, { eligible: false }>['reason'],
+  ): SessionSummary => ({
+    sessionId: 'session-ineligible',
+    title: 'Ineligible Session',
+    createdAt: 1_700_000_000_000,
+    workspaceId: 'ws-1' as WorkspaceId,
+    workspaceName: 'App',
+    eligible: false,
+    reason,
+    latestReceipt: null,
+  })
+
+  const makeReceipt = (
+    state: NonNullable<SessionSummary['latestReceipt']>['state'],
+    current = true,
+  ): NonNullable<SessionSummary['latestReceipt']> => ({
+    reviewId: `review-${'a'.repeat(64)}`,
+    state,
+    attempt: 1,
+    current,
+    completedAt: '2026-12-13T12:00:00.000Z',
+  })
+
+  it('protects unsaved drafts on workspaces, global, and settings tabs from Refresh', () => {
+    expect(isCurrentTabDirty('workspaces', { workspaces: true, global: false, settings: false })).toBe(true)
+    expect(isCurrentTabDirty('global', { workspaces: false, global: true, settings: false })).toBe(true)
+    expect(isCurrentTabDirty('settings', { workspaces: false, global: false, settings: true })).toBe(true)
+    expect(isCurrentTabDirty('sessions', { workspaces: true, global: true, settings: true })).toBe(false)
+    expect(isCurrentTabDirty('global', { workspaces: true, global: false, settings: true })).toBe(false)
+  })
+
+  it('suppresses bogus attempt-0 debug log paths while preserving explicit or attempt>=1 paths', () => {
+    const baseResult: SessionConsolidateResponse = {
+      status: 'skipped',
+      recovered: false,
+      reviewId: `review-${'c'.repeat(64)}`,
+      attempt: 0,
+      changeCount: 0,
+      debugLoggingEnabled: true,
+    }
+    expect(resolveDebugLogPath(undefined, '/tmp/memory')).toBeUndefined()
+    expect(resolveDebugLogPath({ ...baseResult, debugLoggingEnabled: false, attempt: 1 }, '/tmp/memory')).toBeUndefined()
+    expect(resolveDebugLogPath(baseResult, '/tmp/memory')).toBeUndefined()
+    expect(resolveDebugLogPath({ ...baseResult, debugLogPath: '/custom/attempt-1.jsonl' }, '/tmp/memory'))
+      .toBe('/custom/attempt-1.jsonl')
+    expect(resolveDebugLogPath({ ...baseResult, attempt: 2 }, '/tmp/memory'))
+      .toBe(`/tmp/memory/debug/${baseResult.reviewId}/attempt-2.jsonl`)
+    expect(resolveDebugLogPath({ ...baseResult, attempt: 1 }, 'C:\\Users\\demo\\.dsh\\memory'))
+      .toBe(`C:\\Users\\demo\\.dsh\\memory\\debug\\${baseResult.reviewId}\\attempt-1.jsonl`)
+  })
+
+  it('renders dedicated status badges for committing, cancelled, source-changed, and target-conflict receipts', () => {
+    expect(resolveSessionStatusBadge(makeEligibleSession(makeReceipt('committing'))))
+      .toEqual({ labelKey: 'sessionStateCommitting', tone: 'warn' })
+    expect(resolveSessionStatusBadge(makeEligibleSession(makeReceipt('cancelled'))))
+      .toEqual({ labelKey: 'sessionStateCancelled', tone: 'neutral' })
+    expect(resolveSessionStatusBadge(makeEligibleSession(makeReceipt('source-changed'))))
+      .toEqual({ labelKey: 'sessionStateSourceChanged', tone: 'warn' })
+    expect(resolveSessionStatusBadge(makeEligibleSession(makeReceipt('target-conflict'))))
+      .toEqual({ labelKey: 'sessionStateTargetConflict', tone: 'warn' })
+
+    expect(resolveSessionStatusBadge(makeEligibleSession(makeReceipt('committed'))))
+      .toEqual({ labelKey: 'sessionConsolidated', tone: 'success' })
+    expect(resolveSessionStatusBadge(makeEligibleSession(makeReceipt('in-chat-committed'))))
+      .toEqual({ labelKey: 'sessionInChatConsolidated', tone: 'neutral' })
+    expect(resolveSessionStatusBadge(makeEligibleSession(makeReceipt('skipped'))))
+      .toEqual({ labelKey: 'sessionSkipped', tone: 'neutral' })
+    expect(resolveSessionStatusBadge(makeEligibleSession(makeReceipt('source-changed', false))))
+      .toEqual({ labelKey: 'sessionEligible', tone: 'accent' })
+    expect(resolveSessionStatusBadge(makeIneligibleSession('live')))
+      .toEqual({ labelKey: 'sessionReasonLive', tone: 'neutral' })
   })
 })

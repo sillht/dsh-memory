@@ -249,14 +249,14 @@ export class ConsolidationCommitCoordinator {
       return this.recoverReceiptWithinReviewLock(existing, request.input.workspace.scope, request.plan)
     }
 
+    if (request.plan.globalPreview.changed
+      || request.plan.proposal.changes.some(change => change.action === 'replace-global')) {
+      throw new ConsolidationReceiptError('Offline consolidation cannot modify GLOBAL.md')
+    }
     await this.consolidator.assertSourceStable(request.input, request.signal)
     request.signal?.throwIfAborted()
-    const [currentGlobal, current] = await Promise.all([
-      this.memory.readGlobal(),
-      this.memory.readWorkspace(request.input.workspace.scope),
-    ])
-    if (currentGlobal.revision !== request.input.global.revision
-      || current.revision !== request.input.workspace.revision) {
+    const current = await this.memory.readWorkspace(request.input.workspace.scope)
+    if (current.revision !== request.input.workspace.revision) {
       return this.finishConflict(createReceipt(request, this.receipts.timestamp(), existing))
     }
 
@@ -278,12 +278,15 @@ export class ConsolidationCommitCoordinator {
     plan?: ConsolidationProposalPlan,
   ): Promise<ConsolidationCommitResult> {
     if (plan === undefined) throw new ConsolidationReceiptError('Recovery plan is required')
+    if (plan.globalPreview.changed
+      || plan.proposal.changes.some(change => change.action === 'replace-global')) {
+      throw new ConsolidationReceiptError('Offline consolidation cannot modify GLOBAL.md')
+    }
     assertRecoveryPlanMatchesReceipt(receipt, plan)
-    const [global, current] = await Promise.all([this.memory.readGlobal(), this.memory.readWorkspace(target)])
-    const globalKnown = global.revision === plan.globalBefore.revision || global.revision === plan.globalPreview.revision
+    const current = await this.memory.readWorkspace(target)
     const workspaceKnown = current.revision === receipt.beforeRevision || current.revision === receipt.plannedAfterRevision
-    if (!globalKnown || !workspaceKnown) return this.finishConflict(receipt, true)
-    if (global.revision === plan.globalPreview.revision && current.revision === receipt.plannedAfterRevision) {
+    if (!workspaceKnown) return this.finishConflict(receipt, true)
+    if (current.revision === receipt.plannedAfterRevision) {
       const completed = completeReceipt(receipt, 'committed', this.receipts.timestamp())
       this.receipts.write(completed)
       return { outcome: 'committed', recovered: true, receipt: completed }
@@ -297,21 +300,11 @@ export class ConsolidationCommitCoordinator {
     plan: ConsolidationProposalPlan,
     recovered: boolean,
   ): Promise<ConsolidationCommitResult> {
+    if (plan.globalPreview.changed
+      || plan.proposal.changes.some(change => change.action === 'replace-global')) {
+      throw new ConsolidationReceiptError('Offline consolidation cannot modify GLOBAL.md')
+    }
     try {
-      const currentGlobal = await this.memory.readGlobal()
-      if (currentGlobal.revision !== plan.globalBefore.revision
-        && currentGlobal.revision !== plan.globalPreview.revision) {
-        throw new MemoryConflictError(currentGlobal.revision)
-      }
-      if (plan.globalPreview.changed && currentGlobal.revision === plan.globalBefore.revision) {
-        const committed = await this.memory.commitGlobal({
-          expectedRevision: plan.globalBefore.revision,
-          content: plan.globalPreview.content,
-        })
-        if (committed.revision !== plan.globalPreview.revision) {
-          throw new ConsolidationReceiptError('Global commit revision does not match the durable plan')
-        }
-      }
       const workspaceChanges = plan.proposal.changes.flatMap(change => (
         isWorkspaceProposalChange(change) ? [toWorkspaceChange(change)] : []
       ))
@@ -759,6 +752,18 @@ function assertReviewId(reviewId: string): void {
 
 function atomicWrite(path: string, source: string): void {
   const temporary = `${path}.tmp-${randomUUID()}`
-  writeFileSync(temporary, source, 'utf8')
-  renameSync(temporary, path)
+  let renamed = false
+  try {
+    writeFileSync(temporary, source, 'utf8')
+    renameSync(temporary, path)
+    renamed = true
+  } finally {
+    if (!renamed) {
+      try {
+        rmSync(temporary, { force: true })
+      } catch {
+        // Preserve the original failure if temporary cleanup also fails.
+      }
+    }
+  }
 }
