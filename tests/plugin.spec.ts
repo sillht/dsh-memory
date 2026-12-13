@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -497,5 +497,62 @@ describe('Host Cordis composition', () => {
     })
 
     await fiber.dispose()
+  })
+
+  it('disposes systemPrompt and tools registrations via effect() and isolates in-chat marker write failures', async () => {
+    const home = isolatedHome()
+    const ctx = new Context()
+    let sectionDisposed = 0
+    let contextDisposed = 0
+    let toolDisposed = 0
+    const contexts: unknown[] = []
+    const tools: unknown[] = []
+    ctx.provide('systemPrompt', {
+      section() { return () => { sectionDisposed += 1 } },
+      context(value: unknown) { contexts.push(value); return () => { contextDisposed += 1 } },
+    })
+    ctx.provide('tools', {
+      register(value: unknown) { tools.push(value); return () => { toolDisposed += 1 } },
+    })
+
+    const fiber = ctx.plugin({ inject, apply })
+    await fiber.await()
+
+    // Force in-chat-markers.json write to fail by occupying the target path with a directory.
+    mkdirSync(join(home, 'memory', 'reviews', 'in-chat-markers.json'), { recursive: true })
+
+    const provider = contexts[0] as {
+      text(context: { agent?: { session: { id?: string; header: { id?: string; cwd?: string } } } }): string
+    }
+    const tool = tools[0] as {
+      execute(
+        args: unknown,
+        exec: { agent?: { session: { id?: string; header: { id?: string; cwd?: string } } } },
+      ): Promise<unknown>
+    }
+    const agent = { session: { id: 'session-marker-fail', header: { id: 'session-marker-fail', cwd: '/work/marker-err' } } }
+    provider.text({ agent })
+
+    await expect(tool.execute({
+      change: {
+        action: 'update_workspace',
+        changes: [{
+          action: 'put',
+          name: 'isolated-marker-note',
+          description: 'Must succeed even if marker write fails.',
+          type: 'project',
+          content: 'Committed body.\n',
+        }],
+      },
+    }, { agent })).resolves.toEqual({
+      status: 'committed',
+      scope: 'workspace',
+      change_count: 1,
+    })
+
+    await fiber.dispose()
+    expect(sectionDisposed).toBe(1)
+    expect(contextDisposed).toBe(1)
+    expect(toolDisposed).toBe(1)
   })
 })

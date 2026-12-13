@@ -1,4 +1,4 @@
-/** dsh-memory Browser Cordis entry. */
+/** dsh-memory-lite Browser Cordis entry. */
 
 import { ConsolidationQueue } from './consolidation-queue.ts'
 import { MemorySection, type MemoryApi } from './MemorySection.tsx'
@@ -61,7 +61,7 @@ export const inject = ['slots', 'locale', 'connection']
 export function apply(ctx: BrowserContext): void {
   ctx.effect(
     () => ctx.locale.register(LOCALE_NAMESPACE, { zh, en }),
-    'dsh-memory: settings dictionaries',
+    'dsh-memory-lite: settings dictionaries',
   )
   const t = ctx.locale.bind(LOCALE_NAMESPACE)
   const api = createMemoryApi(ctx.connection)

@@ -60,12 +60,39 @@ export interface MemorySectionInjected {
   readonly queue?: ConsolidationQueue
 }
 
-type Tab = 'workspaces' | 'sessions' | 'global' | 'settings'
+export type MemoryTab = 'workspaces' | 'sessions' | 'global' | 'settings'
+type Tab = MemoryTab
 type ErrorState =
   | { readonly kind: 'global-conflict' }
   | { readonly kind: 'workspace-conflict' }
   | { readonly kind: 'settings-conflict' }
   | { readonly kind: 'message'; readonly value: string }
+
+/** Whether the active tab has unsaved edits that a Refresh action would overwrite. */
+export function isCurrentTabDirty(
+  tab: MemoryTab,
+  dirty: { readonly workspaces: boolean; readonly global: boolean; readonly settings: boolean },
+): boolean {
+  if (tab === 'workspaces') return dirty.workspaces
+  if (tab === 'global') return dirty.global
+  if (tab === 'settings') return dirty.settings
+  return false
+}
+
+/** Return the local debug log path only when an actual attempt log file exists. */
+export function resolveDebugLogPath(
+  cardResult: SessionConsolidateResponse | undefined,
+  statusRoot?: string,
+): string | undefined {
+  if (cardResult === undefined || !cardResult.debugLoggingEnabled) return undefined
+  if (cardResult.debugLogPath !== undefined && cardResult.debugLogPath !== '') {
+    return cardResult.debugLogPath
+  }
+  if (cardResult.attempt < 1) return undefined
+  const root = statusRoot ?? '$DSH_HOME/memory'
+  const sep = root.includes('\\') ? '\\' : '/'
+  return `${root}${sep}debug${sep}${cardResult.reviewId}${sep}attempt-${cardResult.attempt}.jsonl`
+}
 
 export interface WorkspaceDraftRecord extends WorkspaceRecordView {
   readonly draftId: string
@@ -143,6 +170,49 @@ export function sessionFailureKind(session: SessionSummary): SessionFailureKind 
     default:
       return undefined
   }
+}
+
+export type SessionBadgeTone = 'accent' | 'success' | 'warn' | 'error' | 'neutral'
+
+export interface SessionStatusBadge {
+  readonly labelKey: MemoryLocaleKey
+  readonly tone: SessionBadgeTone
+}
+
+/** Resolve the status badge label and tone for a Session card across all receipt states. */
+export function resolveSessionStatusBadge(session: SessionSummary): SessionStatusBadge {
+  if (sessionIsInChatConsolidated(session)) {
+    return { labelKey: 'sessionInChatConsolidated', tone: 'neutral' }
+  }
+  if (sessionIsConsolidated(session)) {
+    return { labelKey: 'sessionConsolidated', tone: 'success' }
+  }
+  if (sessionIsSkipped(session)) {
+    return { labelKey: 'sessionSkipped', tone: 'neutral' }
+  }
+  const failureKind = sessionFailureKind(session)
+  if (failureKind === 'too-large') return { labelKey: 'sessionBadgeTooLarge', tone: 'warn' }
+  if (failureKind === 'timeout') return { labelKey: 'sessionBadgeTimeout', tone: 'warn' }
+  if (failureKind === 'provider-failed') return { labelKey: 'sessionBadgeProviderFailed', tone: 'error' }
+  if (failureKind === 'failed') return { labelKey: 'sessionBadgeFailed', tone: 'error' }
+  if (session.eligible && session.latestReceipt?.current === true) {
+    switch (session.latestReceipt.state) {
+      case 'committing':
+        return { labelKey: 'sessionStateCommitting', tone: 'warn' }
+      case 'cancelled':
+        return { labelKey: 'sessionStateCancelled', tone: 'neutral' }
+      case 'source-changed':
+        return { labelKey: 'sessionStateSourceChanged', tone: 'warn' }
+      case 'target-conflict':
+        return { labelKey: 'sessionStateTargetConflict', tone: 'warn' }
+      default:
+        break
+    }
+  }
+  if (session.eligible) {
+    return { labelKey: 'sessionEligible', tone: 'accent' }
+  }
+  return { labelKey: sessionReasonKey(session.reason!), tone: 'neutral' }
 }
 
 const UNASSIGNED_SESSION_WORKSPACE = 'unassigned'
@@ -287,6 +357,8 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   const queue = props.queue ?? fallbackQueue
   const queueState = useSyncExternalStore(queue.subscribe, queue.getSnapshot, queue.getSnapshot)
   const lastCompletedRef = useRef(queueState.completedCount)
+  const pendingSessionsRefreshRef = useRef(false)
+  const pendingWorkspacesRefreshRef = useRef(false)
   const [modelBusy, setModelBusy] = useState(false)
   const [modelCatalog, setModelCatalog] = useState<ConsolidationModelCatalogResponse>()
   const [modelProvider, setModelProvider] = useState('')
@@ -312,6 +384,11 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
     || debugEnabled !== modelCatalog.debugEnabled
     || persistWorkerSessions !== (modelCatalog.persistWorkerSessions ?? false)
   )
+  const currentTabDirty = isCurrentTabDirty(tab, {
+    workspaces: workspaceDirty,
+    global: globalDirty,
+    settings: settingsDirty,
+  })
 
   useEffect(() => {
     ensureMemoryStyles()
@@ -321,6 +398,16 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
       }
     }
   }, [])
+
+  const refreshStatus = useCallback(async (signal?: AbortSignal): Promise<void> => {
+    if (!props.loopback) return
+    try {
+      const nextStatus = await props.api.status(signal)
+      setStatus(nextStatus)
+    } catch {
+      // Keep existing status on background refresh failures.
+    }
+  }, [props.api, props.loopback])
 
   const refresh = useCallback(async (signal?: AbortSignal, clearError = true) => {
     if (!props.loopback) return
@@ -361,6 +448,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
 
   const refreshWorkspaces = useCallback(async (signal?: AbortSignal, preferredId?: WorkspaceId, clearError = true): Promise<void> => {
     if (!props.loopback) return
+    pendingWorkspacesRefreshRef.current = false
     setWorkspaceBusy(true)
     if (clearError) setError(undefined)
     try {
@@ -418,6 +506,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   }
 
   const refreshSessions = useCallback(async (signal?: AbortSignal, clearError = true): Promise<void> => {
+    pendingSessionsRefreshRef.current = false
     setSessionBusy(true)
     if (clearError) setError(undefined)
     try {
@@ -437,10 +526,18 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   useEffect(() => {
     if (queueState.completedCount === lastCompletedRef.current) return
     lastCompletedRef.current = queueState.completedCount
+    void refreshStatus()
     if (tab === 'sessions') {
       void refreshSessions()
+    } else {
+      pendingSessionsRefreshRef.current = true
     }
-  }, [queueState.completedCount, refreshSessions, tab])
+    if (tab === 'workspaces' && !workspaceDirty) {
+      void refreshWorkspaces(undefined, selectedWorkspaceId, false)
+    } else {
+      pendingWorkspacesRefreshRef.current = true
+    }
+  }, [queueState.completedCount, refreshSessions, refreshStatus, refreshWorkspaces, selectedWorkspaceId, tab, workspaceDirty])
 
   const consolidateSession = (sessionId: string, options?: ConsolidationEnqueueOptions): void => {
     setError(undefined)
@@ -527,17 +624,37 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   const changeTab = (next: Tab): void => {
     setTab(next)
     setError(undefined)
-    if (next === 'workspaces' && tab !== 'workspaces' && workspaces.length === 0) void refreshWorkspaces(undefined, selectedWorkspaceId)
-    if (next === 'sessions' && tab !== 'sessions' && sessions === undefined) void refreshSessions()
+    if (
+      next === 'workspaces'
+      && tab !== 'workspaces'
+      && !workspaceDirty
+      && (workspaces.length === 0 || pendingWorkspacesRefreshRef.current)
+    ) {
+      pendingWorkspacesRefreshRef.current = false
+      void refreshWorkspaces(undefined, selectedWorkspaceId)
+    }
+    if (
+      next === 'sessions'
+      && tab !== 'sessions'
+      && (sessions === undefined || pendingSessionsRefreshRef.current)
+    ) {
+      pendingSessionsRefreshRef.current = false
+      void refreshSessions()
+    }
     if (next === 'settings' && tab !== 'settings' && modelCatalog === undefined) void refreshModels()
   }
 
   const refreshVisible = async (): Promise<void> => {
+    if (currentTabDirty) return
     setError(undefined)
-    await refresh(undefined, false)
-    if (tab === 'workspaces') await refreshWorkspaces(undefined, selectedWorkspaceId, false)
+    if (globalDirty) {
+      await refreshStatus()
+    } else {
+      await refresh(undefined, false)
+    }
+    if (tab === 'workspaces' && !workspaceDirty) await refreshWorkspaces(undefined, selectedWorkspaceId, false)
     if (tab === 'sessions') await refreshSessions(undefined, false)
-    if (tab === 'settings') await refreshModels(undefined, false)
+    if (tab === 'settings' && !settingsDirty) await refreshModels(undefined, false)
   }
 
   const updateWorkspaceDraft = (
@@ -655,7 +772,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
         <button
           type="button"
           className="dsh-mem-btn-text"
-          disabled={busy || workspaceBusy || sessionBusy || modelBusy || (tab === 'workspaces' && workspaceDirty)}
+          disabled={busy || workspaceBusy || sessionBusy || modelBusy || currentTabDirty}
           onClick={() => { void refreshVisible() }}
         >
           {t('refresh')}
@@ -943,7 +1060,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
               <div className="dsh-mem-row dsh-mem-toolbar">
                 <span className="dsh-mem-setting-label">
                   {t('sessionCandidates')}
-                  <span className="dsh-mem-setting-help" style={{ fontWeight: 400, marginLeft: 8 }}>
+                  <span className="dsh-mem-setting-help dsh-mem-setting-help-inline">
                     {t('sessionCandidateHelp')}
                   </span>
                 </span>
@@ -971,34 +1088,10 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                 const isSkipped = sessionIsSkipped(session)
                 const failureKind = sessionFailureKind(session)
 
-                const statusLabel = isInChat
-                  ? t('sessionInChatConsolidated')
-                  : isConsolidated
-                    ? t('sessionConsolidated')
-                    : isSkipped
-                      ? t('sessionSkipped')
-                      : failureKind === 'too-large'
-                        ? t('sessionBadgeTooLarge')
-                        : failureKind === 'timeout'
-                          ? t('sessionBadgeTimeout')
-                          : failureKind === 'provider-failed'
-                            ? t('sessionBadgeProviderFailed')
-                            : failureKind === 'failed'
-                              ? t('sessionBadgeFailed')
-                              : session.eligible
-                                ? t('sessionEligible')
-                                : t(sessionReasonKey(session.reason!))
-                const statusTone = isInChat
-                  ? 'neutral'
-                  : isConsolidated
-                    ? 'success'
-                    : failureKind === 'too-large' || failureKind === 'timeout'
-                      ? 'warn'
-                      : failureKind === 'provider-failed' || failureKind === 'failed'
-                        ? 'error'
-                        : session.eligible && !isSkipped
-                          ? 'accent'
-                          : 'neutral'
+                const statusBadge = resolveSessionStatusBadge(session)
+                const statusLabel = t(statusBadge.labelKey)
+                const statusTone = statusBadge.tone
+                const debugLogPath = resolveDebugLogPath(cardResult, status?.root)
 
                 const guidanceText = failureKind === 'too-large'
                   ? t('sessionGuideTooLarge')
@@ -1042,15 +1135,9 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                         <span>{formatSessionCreatedAt(session.createdAt)}</span>
                         <span>·</span>
                         <span>{liveResultText ?? receiptSummary}</span>
-                        {cardResult?.debugLoggingEnabled ? (
+                        {debugLogPath !== undefined ? (
                           <span className="dsh-mem-mono">
-                            {t('sessionDebugLog', {
-                              path: cardResult.debugLogPath ?? (() => {
-                                const root = status?.root ?? '$DSH_HOME/memory'
-                                const sep = root.includes('\\') ? '\\' : '/'
-                                return `${root}${sep}debug${sep}${cardResult.reviewId}${sep}attempt-${cardResult.attempt}.jsonl`
-                              })(),
-                            })}
+                            {t('sessionDebugLog', { path: debugLogPath })}
                           </span>
                         ) : null}
                       </div>

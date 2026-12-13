@@ -1,5 +1,7 @@
 # Skip / Undo Skip & In-Chat Consolidation Marker
 
+> **Status: Partially Superseded** — Workspace-only offline consolidation and `skip`/`unskip` remain active; `in-chat-committed` coverage detection (requiring no newer user message after the last successful workspace `memory_update`) and the UI re-consolidate (`forceInChat`) action were refined in [2026-12-13-direct-llm-stealth-inchat-coverage-and-failure-ux.md](../architecture/2026-12-13-direct-llm-stealth-inchat-coverage-and-failure-ux.md).
+
 - Date: 2026-12-06
 - Status: Implemented
 

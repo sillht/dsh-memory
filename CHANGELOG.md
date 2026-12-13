@@ -8,7 +8,7 @@
 
 ## 一、与原版 `hr98w/dsh-memory` 的核心差异总览
 
-| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory-lite` (v1.4.0) |
+| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory-lite` (v1.4.1) |
 | --- | --- | --- |
 | **全局记忆安全** | 离线会话整理可以修改 `GLOBAL.md`（容易把单项目细节污染到全局） | **三层物理锁死**（提示词 + 工具 Schema + Host 校验），离线整理只改当前工作区，全局记忆仅支持在插件设置页手动编辑，或对话中由用户明确指令触发 `memory_update` 修改 |
 | **提示词结构** | 英文提示词，底层协议与偏好混写 | **双层解耦中文提示词**：底层协议（勿改）与用户偏好（可自由调整）分离，中文优先并强调沉淀踩坑经验 |
@@ -22,6 +22,18 @@
 
 ## 二、版本详细变更记录
 
+### [1.4.1] - 2026-12-14（全仓对抗审查 P0/P1/P2 修复、测试补齐与原仓遗留清理）
+
+> 关联单据：[Issue #28](https://github.com/sillht/dsh-memory-lite/issues/28)
+
+- **具体改动**：
+  1. **Host 后端稳健性加固**（`src/session-consolidator.ts`、`src/consolidation-replay.ts`、`src/consolidation-runner.ts`、`src/consolidation-receipt.ts`、`src/consolidation-settings.ts`、`src/consolidation-workspace.ts`、`src/memory-store.ts`、`src/session-catalog.ts`、`src/index.ts`）：修复非规范 `cwd` 触发提交屏障误报 `source-changed`、审计模式崩溃恢复过滤被拒 `final: true` 与畸形草稿、无痕/审计模式切换导致 `committing` 回执卡死、模型目录空 `description` 报错、单工作区损坏隔离、`in-chat-markers.json` 写入错误隔离及 `effect()` 生命周期补齐；纵深拒绝离线 `replace-global`、统一 `workspaceMemoryViewOf` 哈希、补齐 `atomicWrite` 临时文件清理与 Windows 路径大小写兼容。
+  2. **前端 UI 状态与防丢保护**（`src/client/MemorySection.tsx`、`src/client/consolidation-queue.ts`、`src/client/locales.ts`、`src/client/styles.ts`、`src/client/index.ts`）：修复后台整理跨 Tab 完成后列表/工作区不刷新、开启 Debug 且 `attempt === 0` 时拼接不存在路径、顶部「刷新」按钮未保护全局记忆与设置页未保存草稿、非典型回执态徽章回退问题；清理 16 个 i18n 死键并补齐快照不可变性与暗色主题 fallback。
+  3. **全仓文档同频与原仓遗留清理**（`.github/`、`.gitignore`、`AGENTS.md`、`CONTRIBUTING.md`、`SECURITY.md`、`docs/`）：移除上游锁死仓库的 OIDC 发布 workflow 与孤儿 DSH 0.2.2 截图、清理 `.gitignore` 死规则与已删除 LoCoMo 评测 ADR、为 6 份历史 ADR 加注 `Superseded` 状态并修正旧仓库 URL，更新全部核心文档使之与当前实现完全一致。
+  4. **测试基线**：`pnpm run test` 扩展至 **19 个测试文件 / 183 项单测**全部通过（较 v1.4.0 新增 17 项回归测试：后端 +11、前端 +6）。
+
+---
+
 ### [1.4.0] - 2026-12-13（更名为 DSH Memory Lite、全新扁平 Logo、全仓文档同频与 npm 发布就绪）
 
 > 关联单据：[Issue #25](https://github.com/sillht/dsh-memory-lite/issues/25)
@@ -33,6 +45,7 @@
   1. **包名与配置同步**（`package.json`、`cordis.patch.yml`、`tsdown.config.ts`、`LICENSE`）：包名由 `@sillht/dsh-memory` 更名为 `@sillht/dsh-memory-lite`，`keywords` 补齐 `"dsh-plugin"`，同步浏览器模块加载器 ID、仓库链接并追加 MIT 二次开发版权声明（保留原 `Copyright (c) 2026 hr98w`）；内部 `~/.dsh/memory` 目录、`/memory` RPC 通道、`memory_update` 工具与设置页「记忆」导航保持完全兼容。
   2. **全新轻量化扁平 Logo**（新增 `docs/assets/dsh-memory-lite-logo.svg`）：替换旧版 Logo 为原创白底蓝扁平「轻羽便签」SVG。
   3. **中英文 README 精简重构与 `docs/` 全仓同频**（`README.md`、`README.en.md`、`docs/architecture.md`、`docs/design.md`、`docs/development.md`、`docs/roadmap.md`）：收敛 README 为 6 大核心板块，补充原作者致谢、提示词重构说明、全局记忆不做后台整理的决策理由、会话可整理时机说明及 `v1.4.0` 真实数据目录结构；同步清理 `docs/` 中沿用旧版本的过时表述。
+  4. **测试基线**：`pnpm run test` 共 19 个测试文件 / 166 项单测全部通过（`benchmark/` 移除后的当前稳定基线）。
 
 ---
 

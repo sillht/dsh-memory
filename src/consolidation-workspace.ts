@@ -12,12 +12,18 @@ export function isConsolidationWorkspaceCwd(cwd: string | undefined, directory: 
   if (cwd === undefined || !isAbsolute(cwd)) return false
   const candidate = resolve(cwd)
   const expected = resolve(directory)
-  if (candidate === expected) return true
+  if (samePath(candidate, expected)) return true
   try {
-    return candidate === realpathSync(expected)
+    return samePath(candidate, realpathSync(expected))
   } catch {
     return false
   }
+}
+
+function samePath(left: string, right: string): boolean {
+  return process.platform === 'win32'
+    ? left.toLowerCase() === right.toLowerCase()
+    : left === right
 }
 
 export interface MemoryWorkspace {
@@ -62,7 +68,7 @@ export class DedicatedConsolidationWorkspace implements ConsolidationWorkspacePl
       return { cwd: directory, attachSession: async () => undefined }
     }
     const workspace = await registry.create(directory, CONSOLIDATION_WORKSPACE_TITLE)
-    if (workspace.path !== directory) {
+    if (!samePath(workspace.path, directory)) {
       throw new Error(`consolidation Workspace resolved to an unexpected path: ${workspace.path}`)
     }
     return {

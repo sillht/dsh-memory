@@ -8,6 +8,7 @@ import {
   resolveConsolidationOutputTokens,
   selectionIsAvailable,
 } from '../src/consolidation-settings.ts'
+import { parseConsolidationModelCatalogResponse } from '../src/protocol.ts'
 
 const roots: string[] = []
 
@@ -142,5 +143,31 @@ describe('ConsolidationSettingsStore', () => {
       async listModels() { return [] },
       async resolveModelInfo() { return { defaultMaxTokens: 0 } },
     }, { provider: 'provider-a', model: 'broken' }, 8192)).rejects.toThrow(/model output-token limit/)
+  })
+
+  it('omits empty or whitespace-only model descriptions so protocol validation succeeds', async () => {
+    const { store } = setup()
+    const catalog = await readConsolidationModelCatalog({
+      listProviders: () => [{ id: 'p1', name: 'Provider 1' }],
+      async listModels(provider) {
+        return [
+          { provider, id: 'empty-desc', name: 'Empty Desc', description: '' },
+          { provider, id: 'blank-desc', name: 'Blank Desc', description: '   \t  ' },
+          { provider, id: 'valid-desc', name: 'Valid Desc', description: '  Fast text model  ' },
+        ]
+      },
+      async resolveModelInfo() { return {} },
+    }, store)
+
+    expect(catalog.providers).toEqual([{
+      id: 'p1',
+      name: 'Provider 1',
+      models: [
+        { id: 'empty-desc', name: 'Empty Desc' },
+        { id: 'blank-desc', name: 'Blank Desc' },
+        { id: 'valid-desc', name: 'Valid Desc', description: 'Fast text model' },
+      ],
+    }])
+    expect(() => parseConsolidationModelCatalogResponse(catalog)).not.toThrow()
   })
 })

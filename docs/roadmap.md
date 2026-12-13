@@ -103,4 +103,4 @@
 
 - [Issue #4](https://github.com/sillht/dsh-memory-lite/issues/4)（`enhancement`）：Phase 2 会话空闲自动整理（技术储备方案，按需启动）；
 - [Issue #5](https://github.com/sillht/dsh-memory-lite/issues/5)（`tech-debt`）：TD-001 清理离线整理遗留的 `replace-global` 读取兼容代码；
-- [Issue #6](https://github.com/sillht/dsh-memory-lite/issues/6)（`question`）：在 v1.2.1 上观察旧版偶发 UI 现象是否已彻底消失。
+- [Issue #6](https://github.com/sillht/dsh-memory-lite/issues/6)（`question`）：在 v1.2.1 上观察旧版偶发 UI 现象是否已彻底消失（v1.4.0 UI 全面重构后待确认关闭）。

@@ -37,7 +37,7 @@
 | source revision | `SessionPersistence.listSnapshots()` 返回的 source-qualified 不透明 revision |
 | target Workspace | 由 source Session 的权威 cwd 解析出的唯一 Workspace |
 | target revision | 整理开始时冻结的来源 Workspace revision（`GLOBAL.md` 仅作只读参考，离线整理不修改） |
-| worker 执行方式 | 默认无痕模式直连 DSH `ctx.llm.prepareCall()` 在内存中执行（不创建 Session，`workerSessionId: null`）；仅开启审计开关时创建独立 worker Session 保存模型可见输入和 proposal 过程 |
+| worker 执行方式 | 默认无痕模式直连 DSH `ctx.llm.prepareCall()` 在内存中执行（不创建 DSH Session，但 receipt 中仍生成确定性 `workerSessionIdOf(reviewId, attempt)`；仅空白 `no-change`、`skipped`、`in-chat-committed` 为 `null`）；开启审计开关时创建独立 worker Session 保存模型可见输入和 proposal 过程 |
 | proposal | worker 提出的结构化 `put | delete | no-change` 语义结果（历史 `replace-global` 仅保留只读回放兼容） |
 | review | 一个 source revision、consolidator version 和 target Workspace 的稳定逻辑整理单元 |
 | attempt | 同一 review 下的一次 worker 尝试；失败后只能由用户手动重试 |
@@ -123,7 +123,7 @@ Global 与 target Workspace 都不在模型调用期间加锁。它们通过 fro
 
 已实现：每次 attempt 的执行路径由设置项 `persistWorkerSessions` 控制：
 
-- **真·无痕模式（默认，`persistWorkerSessions: false`）**：当宿主提供 `ctx.llm.prepareCall()` 时，直接在内存中驱动多轮 `memory_review_propose` 工具调用循环（`workerSessionId` 为 `null`），不创建任何 DSH Agent/Session，也不创建 `consolidator-workspace` 目录，彻底消除侧栏「未分组」与 `session_projcache` 异步回写残留（仅在不支持 `prepareCall` 的旧/自定义宿主上回退到 Agent 路径并由 `src/consolidation-cleanup.ts` 清理）。
+- **真·无痕模式（默认，`persistWorkerSessions: false`）**：当宿主提供 `ctx.llm.prepareCall()` 时，直接在内存中驱动多轮 `memory_review_propose` 工具调用循环（不创建任何 DSH Agent/Session，也不创建 `consolidator-workspace` 目录，receipt 中仍记录确定性 `workerSessionIdOf(reviewId, attempt)`；仅空白 `no-change`、`skipped`、`in-chat-committed` 的 `workerSessionId` 为 `null`），彻底消除侧栏「未分组」与 `session_projcache` 异步回写残留（仅在不支持 `prepareCall` 的旧/自定义宿主上回退到 Agent 路径并由 `src/consolidation-cleanup.ts` 清理）。
 - **审计模式（可选，`persistWorkerSessions: true`）**：从 review id 与 attempt number 派生独立 worker Session id，使用 `$DSH_HOME/memory/consolidator-workspace` 创建独立 worker Agent/Session，先 flush 持久化 Session 并挂接到 `Memory Consolidation` 工作区，再 dispose live Agent handle，持久化 Session 保留用于回放。
 
 worker Session 不使用 source Session id，不 resume source，也不把 source events 当成 Session seed。source 是证据，worker 是一次新的审查过程，两者在 receipt 中显式关联。
@@ -157,9 +157,9 @@ worker 的模型可见信息分两部分：
 - 只保留 `source.kind=user` 的文本 user message；普通插件注入的 runtime context 被排除；
 - surface replacement 产生的 compaction summary 保留，已被遮蔽的旧消息不重复进入；
 - 每个 turn 只保留最后一条非空 assistant 文本；
-- tool 只保留名称和成功/失败，不保留参数、结果正文、call id 或 metadata；
+- tool 保留名称和成功/失败，失败工具额外保留脱敏后的末尾 ≤300 字符 `errorSummary`，不保留参数、结果正文、call id 或 metadata；
 - request header/context、assistant chunks、turn/step 边界、title 和其他日志事件不进入模型；
-- 非文本 user block 变成类型占位，凭据做 best-effort 脱敏，超过 4 KiB 的 fenced code block 变成带字节数的占位。
+- 非文本 user block 变成类型占位，凭据做 best-effort 脱敏，超过 4 KiB 的 fenced code block 变成带字节数的占位，超过 6 KiB 的纯文本块做头尾各 2 KiB 折叠。
 
 完整事件不被修改，仍用于 source stability、receipt coverage 和审计。筛选不是末尾截断；动态 user-role 输入（turn evidence、Global 正文和 Workspace records）默认上限 256 KiB（`262144` bytes），超过时不创建 Agent，并写入 `evidence-too-large` receipt。debug 记录 source event/evidence 的数量和字节数，但不记录正文。
 
@@ -169,6 +169,7 @@ worker 的模型可见信息分两部分：
 provider: deepseek-official
 model: deepseek-v4-flash
 maxTokens: 8192
+maxSteps: 6
 timeoutMs: 180000
 maxInputBytes: 262144
 persistWorkerSessions: false
@@ -177,7 +178,8 @@ persistWorkerSessions: false
 这是一个可覆盖的首次启动默认 route，不做价格查询，也不在运行时自动选择“最便宜”模型。Memory 设置页从 DSH 活跃模型目录读取可用文本模型，API key 仍由 DSH Models 页面管理；插件只以 CAS 保存 provider/model。设置文件存在后，保存的 route 覆盖默认 provider/model。修改只影响之后开始的 attempt，已经运行或写入 receipt 的 attempt 保留其快照 route。插件同时保留：
 
 - 每轮请求的期望输出 token 上限；默认 8192，并通过 DSH `resolveModelInfo()` 取它与所选模型 `defaultMaxTokens` 的较小值，兼容较低上限的 route；该上限不解除，避免多轮调用重复继承过大的 adapter 默认预算；
-- 整个 attempt 的端到端 timeout。
+- 单次 attempt 的最大步数硬刹车（`maxSteps`，默认 6 步）：限制多轮工具调用的最大交互轮次，达到上限仍未提交合法 `final=true` 时中止 attempt，防止模型陷入死循环或无效拉扯；
+- 整个 attempt 的端到端 timeout；
 - 筛选后动态输入的最大 UTF-8 字节数。
 
 timeout 或用户取消会 abort worker、等待其收敛并保存失败 receipt。当 Provider 返回畸形工具 JSON（`MALFORMED_RESPONSE` / JSON 解析错误）导致 `provider-failed` 时，runner 自动重试 1 次；其他失败不自动换 Provider 或降低输入质量重试。
@@ -285,7 +287,7 @@ preview 与 commit 复用同一套校验、规范化和 revision 计算代码，
 - Workspace before/planned revision；
 - proposal hash；
 - 规范化 change 摘要；
-- worker Session id（无痕直连模式为 `null`）和 attempt。
+- worker Session id（无论无痕直连或审计模式均生成确定性 `workerSessionIdOf(reviewId, attempt)`；无痕模式下不落盘对应 Session 文件）和 attempt。
 
 随后仅对来源 Workspace 调用 `MemoryStore` CAS 写入（离线整理不修改 `GLOBAL.md`）；expected revision 必须等于 frozen Workspace revision。冲突时不覆盖，写入 `target-conflict` receipt。审计模式下的恢复调用会从 worker Session 回放同一份已验证 plan，并用 proposal hash 绑定校验；无痕模式则按 `plannedAfterRevision` 检查是否已落盘，绝不重复调用模型，也不在 receipt 中保存正文。
 
@@ -317,31 +319,33 @@ $DSH_HOME/memory/reviews/<review-id>.md
 
 attempt 使用封闭状态记录成功、无变化、忽略、对话内已整理、取消、超时、source changed、target conflict、非法 proposal、Provider failure 或 internal error；失败后的下一次显式触发增加 attempt，不覆盖历史。
 
-receipt 不保存 cwd、完整事件、工具结果、Prompt、proposal 正文或 memory content；无痕直连模式下 `workerSessionId` 为 `null`，审计模式下完整模型过程留在对应的 worker Session 中。
+receipt 不保存 cwd、完整事件、工具结果、Prompt、proposal 正文或 memory content；无痕直连模式与审计模式都会为实际执行的 attempt 记录确定性 `workerSessionIdOf(reviewId, attempt)`（仅空白 `no-change`、`skipped`、`in-chat-committed` 为 `null`），审计模式下完整模型过程额外留在对应的 worker Session 中。
 
 ### 9.2 状态机
 
-与 `src/consolidation-receipt.ts` 中 `ConsolidationReceiptState` 完全对应的 13 个状态如下：
+下方流程区分**内存运行阶段**（`prepared` / `running` / `proposed`，不直接作为 receipt 顶层状态落盘，其中 `proposed` 仅用于 `ConsolidationReceiptAttempt['status']`）与 `src/consolidation-receipt.ts` 中 **`ConsolidationReceiptState` 的 13 个持久化状态**：
 
 ```text
-prepared
-  -> running
-  -> proposed
-  -> committing
-  -> committed
+[运行阶段] prepared -> running -> proposed
+  |
+  | (进入提交屏障，持久化 ConsolidationReceiptState)
+  +-> committing          # 1/13  持久化提交意图
+        -> committed      # 2/13  提交成功终态
 
-prepared/running/proposed
-  -> no-change
-  -> skipped              # 用户手动点击「忽略」（零模型调用，可通过 sessions/unskip 撤销）
-  -> in-chat-committed    # 会话结束且最后一次成功的工作区 memory_update 后无新用户消息时自动提升
-  -> cancelled
-  -> timeout              # attempt 超出 timeoutMs（默认 180_000 ms）
-  -> source-changed
-  -> target-conflict
-  -> invalid-proposal
-  -> provider-failed
-  -> evidence-too-large   # 筛选后动态输入超出 maxInputBytes（默认 256 KiB）
-  -> internal-error
+[运行阶段] prepared / running / proposed
+  |
+  | (直接收敛为持久化 ConsolidationReceiptState)
+  +-> no-change           # 3/13  无语义变化或严格空白会话
+  +-> skipped             # 4/13  用户手动点击「忽略」（零模型调用，可通过 sessions/unskip 撤销）
+  +-> in-chat-committed   # 5/13  会话结束且最后一次成功的工作区 memory_update 后无新用户消息时自动提升
+  +-> cancelled           # 6/13  用户取消
+  +-> timeout             # 7/13  attempt 超出 timeoutMs（默认 180_000 ms）
+  +-> source-changed      # 8/13  提交前 source revision 或 live 状态变化
+  +-> target-conflict     # 9/13  Workspace CAS 冲突
+  +-> invalid-proposal    # 10/13 未产生合法 final=true proposal
+  +-> provider-failed     # 11/13 模型 Provider 调用失败
+  +-> evidence-too-large  # 12/13 筛选后动态输入超出 maxInputBytes（默认 256 KiB）
+  +-> internal-error      # 13/13 内部编排或持久化异常
 ```
 
 `committed` 与 `no-change` 是成功终态，相同 review 再次触发直接幂等返回；`in-chat-committed` 默认同样幂等，但支持用户通过 UI「重新整理」传入 `forceInChat: true` 显式触发一次离线重整；`skipped` 可通过 `sessions/unskip` 撤销恢复为可整理。

@@ -69,7 +69,7 @@ dsh web --no-open
 2. Web boot 打印访问 URL，且没有 `startup failed`、`plugin tree failed to load` 或 missing-service 列表；
 3. `__DSH_BOOT__` 包含 `@sillht/dsh-memory-lite` Client；
 4. 启动页插件清单中的 `/plugins/@sillht/dsh-memory-lite/client.js?rev=...` 返回 Browser bundle，而不是 SPA fallback；
-5. Settings 导航出现 Memory，页面显示“已启用”和根目录，而不是 `transport failure ... HTTP 405`；
+5. Settings 导航出现 Memory，顶部状态栏显示「已启用 · N 个工作区 · 全局记忆 ≈ X tokens」（本机记忆根目录路径位于「设置」Tab 并支持一键复制），而不是 `transport failure ... HTTP 405`；
 6. Global 保存后 revision 变化，旧页面保存得到 conflict；
 7. Headless 不包含 `connection` 时仍能加载 Prompt 和 Tool。
 
@@ -80,7 +80,7 @@ dsh web --no-open
 3. 确认“记录详细调试日志”默认关闭；关闭时触发一次整理不会创建新的 debug 文件，开启并保存后新 attempt 会写入日志；
 4. 在“会话整理”顶部横向工作区胶囊条切换两个 Workspace，确认下方列表只显示所选 Workspace 的 Session；同名 Workspace 不合并，无归属 Session 仍可从“未归属”查看；
 5. 确认已有 DSH 标题作为主标题显示，无标题 Session 显示本地化占位，Session id 仍作为次要信息；
-6. 选择“可以整理”的 Session 并触发整理；当前 revision 成功返回“已更新记忆”或“没有发现新的长期记忆”后，确认徽标变为“已整理”且按钮禁用；失败结果仍可重试，Session 新增对话后仍可再次整理；
+6. 选择“可以整理”的 Session 并触发整理；当前 revision 成功返回“已更新记忆”或“没有发现新的长期记忆”后，确认徽标变为“已整理”且隐藏操作按钮（对话内已整理则保留“重新整理”按钮）；失败结果仍可重试，Session 新增对话后仍可再次整理；
 7. 开启 Debug 后若整理失败，复制页面显示的真实绝对 Debug 路径（`<memoryRoot>/debug/<review-id>/attempt-<n>.jsonl`），按 `stage` 从后往前查看错误的 `name`、`message`、`code`、`cause` 和 `stack`；
 8. 对长 Session，确认 debug 的 `sourceEventBytes`、`evidenceBytes` 和 `workerInputBytes` 明显反映筛选效果；超过 `maxInputBytes`（默认 256 KiB）时显示 `evidence-too-large`，且不会创建 worker Agent；
 9. 确认 `provider-failed` 对应 `agent-error`（其中 `MALFORMED_RESPONSE` / JSON 解析错误会自动重试 1 次），而装配、flush 或 dispose 问题显示为 `internal-error`；
@@ -94,16 +94,18 @@ dsh web --no-open
 17. 在 DSH 对话中让 Agent 调用 `memory_update`（`update_workspace`）写入工作区记忆且之后无新用户消息，待会话释放后刷新“会话整理”，确认自动显示“对话内已整理”徽章并保留“重新整理”按钮（点击可传入 `forceInChat: true` 触发离线重整）；若最后一次成功的工作区 `memory_update` 之后还有新的用户追问，确认不会被误标为“对话内已整理”。
 18. 触发一次会话整理，确认不会修改 `GLOBAL.md`，仅更新对应工作区记忆；且失败工具报错若含 `data.error`，整理证据会保留脱敏后的末尾 ≤300 字符摘要。
 19. 在 DSH `0.3.0-rc.1+` 上重启后打开「会话整理」，确认冷会话标题正常显示而非全员「未命名会话」；新建子 Agent 会话和侧边对话，确认均被自动排除；对主线会话执行 Fork 后确认保留在列表中并带有「分叉」标签。
-20. 打开「工作区记忆」，确认「派生索引」与每条「记忆记录」默认折叠为单行摘要；点击条目标题栏可单独展开编辑，点击「全部展开 / 全部折叠」可一键切换，点击「新增记录」自动展开新卡片，切换工作区后重置为默认折叠。
+20. 打开「工作区记忆」，确认工具栏「查看索引」抽屉按钮可切换显示派生索引，且每条「记忆记录」默认折叠为单行摘要；点击条目标题栏可单独展开编辑，点击「全部展开 / 全部折叠」可一键切换，点击「新增记录」自动展开新卡片，切换工作区后重置为默认折叠。
 21. 触发一次超 256 KiB（`evidence-too-large`）、超时（`timeout`）或模型调用失败（`provider-failed`）的整理后离开设置页再返回，确认会话卡片持久化展示对应的状态徽章与操作指引，且超长会话突出「忽略」操作。
 
 Host entry 受 Node ESM module cache 影响，修改后必须重启 Web。Client bundle 变更需要重建、重新安装并刷新页面。
 
 ## 发布与分发
 
-### npm 公开包发布（推荐）
+### npm 公开包发布（本地手工 + 2FA）
 
-`@sillht/dsh-memory-lite` 采用 **Issue → 分支 → `pnpm run check` → PR (`Closes #N`) → Merge → Tag / Release → npm 发布** 流程：
+本仓库已移除上游遗留的 GitHub Actions OIDC 自动发布 workflow（`.github/workflows/publish.yml`），统一采用本地手工 `npm publish` + 2FA 发布，避免推送 tag 时误触发或因上游仓库条件锁定导致静默跳过。
+
+`@sillht/dsh-memory-lite` 采用 **Issue → 分支 → `pnpm run check` → PR (`Closes #N`) → Merge → Tag / Release → 本地手工 npm publish + 2FA** 流程：
 
 ```sh
 pnpm run check

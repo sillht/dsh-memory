@@ -7,6 +7,7 @@ import { ConsolidationProposalError, parseConsolidationProposal } from '../src/c
 import {
   ConsolidationCommitCoordinator,
   ConsolidationReceiptStore,
+  InChatConsolidationStore,
   createMarkerConsolidationReceipt,
 } from '../src/consolidation-receipt.ts'
 import type { ConsolidationPlanReplay } from '../src/consolidation-replay.ts'
@@ -398,5 +399,88 @@ describe('SessionConsolidationRunner', () => {
     expect(persisted?.attempts).toHaveLength(1)
     expect(persisted?.attempts[0]?.attempt).toBe(1)
     expect(persisted?.coveredSeq).not.toBeNull()
+  })
+
+  it('breaks committing deadlock when switching from stealth to audit mode after crash and clears in-chat markers on recovery', async () => {
+    const { worker, commits, consolidator, receipts, store, workspaceCwd } = await setup()
+    const inChat = new InChatConsolidationStore(join(store.root, 'reviews'))
+    inChat.record('source-session', store.scopeForCwd(workspaceCwd).key)
+
+    const missingReplay: ConsolidationPlanReplay = {
+      async loadPlan() {
+        throw Object.assign(new Error('ENOENT: worker session file not found'), { code: 'ENOENT' })
+      },
+      async loadRecoveryPlan() {
+        throw Object.assign(new Error('ENOENT: worker session file not found'), { code: 'ENOENT' })
+      },
+    }
+    const auditWorker = new FakeWorker(async (nextInput, attempt) => ({
+      workerSessionId: workerSessionIdOf(nextInput.reviewId, attempt),
+      plan: consolidator.planProposal(nextInput, validProposal()),
+    }))
+    ;(auditWorker.config as { persistWorkerSessions: boolean }).persistWorkerSessions = true
+
+    const runner = new SessionConsolidationRunner(
+      consolidator,
+      auditWorker,
+      receipts,
+      commits,
+      missingReplay,
+      store,
+      undefined,
+      inChat,
+    )
+    const input = await consolidator.prepare('source-session')
+    const plan = consolidator.planProposal(input, validProposal())
+    const original = store.commitWorkspace.bind(store)
+    store.commitWorkspace = async () => { throw new Error('simulated crash before publish') }
+    await expect(commits.commit({
+      input,
+      plan,
+      attempt: 1,
+      workerSessionId: workerSessionIdOf(input.reviewId, 1),
+      workerConfig: worker.config,
+    })).rejects.toThrow('simulated crash before publish')
+    store.commitWorkspace = original
+    expect(receipts.read(input.reviewId)?.state).toBe('committing')
+
+    const recovered = await runner.run('source-session')
+    expect(recovered.outcome).toBe('committed')
+    expect(auditWorker.calls).toBe(1)
+    expect(inChat.get('source-session')).toBeUndefined()
+  })
+
+  it('preserves cause when wrapping pre-intent commit failures', async () => {
+    const { worker, consolidator, receipts, store } = await setup()
+    const rootCause = new Error('disk write failed before intent')
+    const failingCommits = {
+      async commitWithinReviewLock() {
+        throw rootCause
+      },
+    } as unknown as ConsolidationCommitCoordinator
+    const recordedErrors: unknown[] = []
+    const runner = new SessionConsolidationRunner(
+      consolidator,
+      worker,
+      receipts,
+      failingCommits,
+      {
+        async loadPlan() { throw new Error('unused') },
+        async loadRecoveryPlan() { throw new Error('unused') },
+      },
+      store,
+      {
+        record() {},
+        failure(_id: unknown, _stage: unknown, error: unknown) { recordedErrors.push(error) },
+        pathFor() { return '' },
+      } as never,
+    )
+
+    const result = await runner.run('source-session')
+    expect(result.outcome).toBe('internal-error')
+    expect(recordedErrors).toHaveLength(1)
+    const wrapped = recordedErrors[0]
+    expect(wrapped).toBeInstanceOf(SessionConsolidationRunError)
+    expect((wrapped as Error).cause).toBe(rootCause)
   })
 })

@@ -1,6 +1,7 @@
 /** Stable-input preparation for one Session consolidation review. */
 
 import { createHash } from 'node:crypto'
+import { isAbsolute, resolve } from 'node:path'
 import type {
   MemoryAgentRegistry,
   MemorySessionInspection,
@@ -180,7 +181,7 @@ export class SessionConsolidator {
     assertNotLive(this.agents, input.source.sessionId)
     if (snapshot.revision !== input.source.revision
       || snapshot.header.createdAt !== input.source.createdAt
-      || snapshot.header.cwd !== input.workspace.scope.cwd) {
+      || !sameResolvedCwd(snapshot.header.cwd, input.workspace.scope.cwd)) {
       throw new SessionConsolidationError(
         'unstable',
         `Session "${input.source.sessionId}" changed before consolidation commit`,
@@ -232,6 +233,15 @@ function assertInspectionMatches(snapshot: MemorySessionSnapshot, inspection: Me
       `Session "${snapshot.header.id}" inspection metadata does not match its persistence snapshot`,
     )
   }
+}
+
+function sameResolvedCwd(snapshotCwd: string | undefined, expectedCwd: string): boolean {
+  if (snapshotCwd === undefined || !isAbsolute(snapshotCwd)) return false
+  const candidate = resolve(snapshotCwd)
+  const expected = resolve(expectedCwd)
+  return process.platform === 'win32'
+    ? candidate.toLowerCase() === expected.toLowerCase()
+    : candidate === expected
 }
 
 function sameSnapshot(left: MemorySessionSnapshot, right: MemorySessionSnapshot): boolean {

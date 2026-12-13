@@ -399,4 +399,39 @@ describe('Session candidate catalog', () => {
     inChat.clear('s-cas', '2026-12-13T10:05:00.000Z')
     expect(inChat.get('s-cas')).toBeUndefined()
   })
+
+  it('isolates a corrupted Workspace during in-chat marker promotion so sessions/list still succeeds', async () => {
+    const memory = store()
+    const receiptsDir = join(memory.root, 'reviews')
+    const receipts = new ConsolidationReceiptStore(receiptsDir)
+    const inChat = new InChatConsolidationStore(receiptsDir)
+    const corruptScope = memory.scopeForCwd('/work/corrupt-inchat')
+    mkdirSync(corruptScope.directory, { recursive: true })
+    writeFileSync(join(corruptScope.directory, 'bad.md'), 'broken-frontmatter', 'utf8')
+    inChat.record('s-corrupt', corruptScope.key)
+
+    const warnings: string[] = []
+    const catalog = new SessionCatalog(
+      memory,
+      {
+        listSnapshots: async () => [
+          snapshot('s-corrupt', 'rev-1', 200, '/work/corrupt-inchat'),
+          snapshot('s-healthy', 'rev-2', 100, '/work/healthy-ws'),
+        ],
+        inspect: async () => ({ events: [] }),
+      },
+      { get: () => undefined },
+      receipts,
+      () => ({}),
+      () => false,
+      () => false,
+      inChat,
+      undefined,
+      message => warnings.push(message),
+    )
+
+    const listed = await catalog.list()
+    expect(listed.sessions.map(s => s.sessionId)).toEqual(['s-corrupt', 's-healthy'])
+    expect(warnings.some(msg => msg.includes('s-corrupt'))).toBe(true)
+  })
 })

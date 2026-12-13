@@ -17,6 +17,7 @@ export const memorySectionCss = `
   --mem-accent-soft: color-mix(in srgb, var(--dsw-alias-state-business-primary, #5b5bd6) 11%, transparent);
   --mem-accent-fg: var(--dsw-alias-label-on-color, #ffffff);
   --mem-success: var(--dsw-alias-state-success-primary, #2a9d58);
+  --mem-success-soft: color-mix(in srgb, var(--dsw-alias-state-success-primary, #2a9d58) 10%, transparent);
   --mem-warn: var(--dsw-alias-state-warn-primary, #c88c28);
   --mem-warn-soft: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c88c28) 10%, transparent);
   --mem-danger: var(--dsw-alias-state-error-primary, #c85252);
@@ -37,6 +38,19 @@ export const memorySectionCss = `
   font: inherit;
   font-size: 13px;
   line-height: 1.5;
+}
+
+@media (prefers-color-scheme: dark) {
+  .dsh-mem-page {
+    --mem-accent: var(--dsw-alias-state-business-primary, #7c7cf0);
+    --mem-accent-soft: color-mix(in srgb, var(--dsw-alias-state-business-primary, #7c7cf0) 14%, transparent);
+    --mem-success: var(--dsw-alias-state-success-primary, #4cc38a);
+    --mem-success-soft: color-mix(in srgb, var(--dsw-alias-state-success-primary, #4cc38a) 14%, transparent);
+    --mem-warn: var(--dsw-alias-state-warn-primary, #e5a93c);
+    --mem-warn-soft: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #e5a93c) 14%, transparent);
+    --mem-danger: var(--dsw-alias-state-error-primary, #e56b6b);
+    --mem-danger-soft: color-mix(in srgb, var(--dsw-alias-state-error-primary, #e56b6b) 14%, transparent);
+  }
 }
 
 .dsh-mem-header {
@@ -467,6 +481,11 @@ export const memorySectionCss = `
   overflow-wrap: anywhere;
 }
 
+.dsh-mem-setting-help-inline {
+  font-weight: 400;
+  margin-left: 8px;
+}
+
 .dsh-mem-select-borderless {
   appearance: auto;
   max-width: 240px;
@@ -632,6 +651,7 @@ export const memorySectionCss = `
 
 .dsh-mem-tag[data-tone="success"] {
   border-color: color-mix(in srgb, var(--mem-success) 45%, transparent);
+  background: var(--mem-success-soft);
   color: var(--mem-success);
   font-weight: 500;
 }

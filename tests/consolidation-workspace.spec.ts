@@ -90,4 +90,16 @@ describe('DedicatedConsolidationWorkspace', () => {
     expect(prepared.cwd).toBe(realpathSync(directory))
     expect(createCalls).toBe(0)
   })
+
+  it('matches Windows paths case-insensitively when running on win32', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-memory-consolidation-workspace-'))
+    roots.push(root)
+    const directory = join(root, 'Consolidator')
+    if (process.platform === 'win32') {
+      expect(isConsolidationWorkspaceCwd(directory.toLowerCase(), directory)).toBe(true)
+      expect(isConsolidationWorkspaceCwd(directory.toUpperCase(), directory)).toBe(true)
+    } else {
+      expect(isConsolidationWorkspaceCwd(directory, directory)).toBe(true)
+    }
+  })
 })

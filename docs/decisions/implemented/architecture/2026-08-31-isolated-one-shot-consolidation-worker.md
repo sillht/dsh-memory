@@ -1,5 +1,7 @@
 # Isolated one-shot consolidation worker
 
+> **Status: Superseded** — Replaced by multi-step `memory_review_propose` execution ([2026-09-01-multistep-global-consolidation.md](2026-09-01-multistep-global-consolidation.md)) and default direct-LLM stealth consolidation via `ctx.llm.prepareCall()` ([2026-12-13-direct-llm-stealth-inchat-coverage-and-failure-ux.md](2026-12-13-direct-llm-stealth-inchat-coverage-and-failure-ux.md)). Retained for historical context.
+
 ## Problem
 
 Session consolidation needs model judgment, but a worker must not inherit ordinary Agent memory context, filesystem or network tools, Workspace authority, or the ability to retry malformed output through extra model steps. Its exact model-visible evidence and proposal process must also remain reconstructable after the live Agent is disposed.

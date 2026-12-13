@@ -199,7 +199,7 @@ export class SessionCatalog {
         continue
       }
       if (scope.key !== marker.workspaceKey) {
-        this.inChatStore.clear(snapshot.header.id)
+        this.inChatStore.clear(snapshot.header.id, marker.recordedAt)
         continue
       }
       if (this.persistence.inspect !== undefined) {
@@ -221,10 +221,19 @@ export class SessionCatalog {
       const reviewId = reviewIdOf(this.consolidatorVersion, snapshot, scope.key)
       await this.receipts.withReviewLock(reviewId, async () => {
         if (this.receipts!.read(reviewId) !== undefined) {
-          this.inChatStore!.clear(snapshot.header.id)
+          this.inChatStore!.clear(snapshot.header.id, marker.recordedAt)
           return
         }
-        const workspace = await this.store.readWorkspace(scope)
+        let workspace: Awaited<ReturnType<MarkdownMemoryStore['readWorkspace']>>
+        try {
+          workspace = await this.store.readWorkspace(scope)
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : String(error)
+          this.warn?.(
+            `dsh-memory: skipped in-chat promotion for Session ${snapshot.header.id} (unreadable Workspace ${scope.key}): ${message}`,
+          )
+          return
+        }
         const receipt = createMarkerConsolidationReceipt({
           reviewId,
           consolidatorVersion: this.consolidatorVersion,
@@ -235,7 +244,7 @@ export class SessionCatalog {
           state: 'in-chat-committed',
         }, this.receipts!.timestamp())
         this.receipts!.write(receipt)
-        this.inChatStore!.clear(snapshot.header.id)
+        this.inChatStore!.clear(snapshot.header.id, marker.recordedAt)
       })
     }
   }

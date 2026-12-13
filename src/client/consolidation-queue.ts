@@ -51,8 +51,16 @@ export class ConsolidationQueue {
     if (this.activeSessionId === sessionId || this.queuedSessionIds.includes(sessionId)) {
       return false
     }
-    delete this.results[sessionId]
-    delete this.errors[sessionId]
+    if (sessionId in this.results) {
+      const nextResults = { ...this.results }
+      delete nextResults[sessionId]
+      this.results = nextResults
+    }
+    if (sessionId in this.errors) {
+      const nextErrors = { ...this.errors }
+      delete nextErrors[sessionId]
+      this.errors = nextErrors
+    }
     if (options !== undefined) this.queuedOptions.set(sessionId, options)
     else this.queuedOptions.delete(sessionId)
     this.queuedSessionIds = [...this.queuedSessionIds, sessionId]
@@ -83,7 +91,11 @@ export class ConsolidationQueue {
   }
 
   recordResult(sessionId: string, result: SessionConsolidateResponse): void {
-    delete this.errors[sessionId]
+    if (sessionId in this.errors) {
+      const nextErrors = { ...this.errors }
+      delete nextErrors[sessionId]
+      this.errors = nextErrors
+    }
     this.results = { ...this.results, [sessionId]: result }
     this.emit()
   }

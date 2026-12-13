@@ -96,7 +96,7 @@ export class SessionConsolidationRunner {
         if (attempt !== undefined && attempt.workerSessionId !== null) {
           try {
             const plan = await this.replay.loadPlan(attempt.workerSessionId, input, signal)
-            return await this.commits.commitWithinReviewLock({
+            const recovered = await this.commits.commitWithinReviewLock({
               input,
               plan,
               attempt: attempt.attempt,
@@ -104,12 +104,16 @@ export class SessionConsolidationRunner {
               workerConfig: { provider: attempt.provider, model: attempt.model },
               ...(signal === undefined ? {} : { signal }),
             })
+            this.inChatStore?.clear(sessionId)
+            return recovered
           } catch (cause: unknown) {
-            if (this.worker.config.persistWorkerSessions) throw cause
+            if (this.worker.config.persistWorkerSessions && !isMissingWorkerSessionError(cause)) throw cause
             this.debug?.failure({ reviewId: existing.reviewId, attempt: attempt.attempt }, 'runner-ephemeral-recovery-fallback', cause)
           }
         } else if (this.worker.config.persistWorkerSessions) {
-          throw new SessionConsolidationRunError('pending-recovery', 'committing receipt has no worker attempt')
+          this.debug?.record({ reviewId: existing.reviewId, attempt: attempt?.attempt ?? 0 }, 'runner-ephemeral-recovery-fallback', {
+            reason: 'missing-worker-session-id',
+          })
         }
         const aborted: ConsolidationReceipt = {
           ...existing,
@@ -173,7 +177,7 @@ export class SessionConsolidationRunner {
           } catch (error: unknown) {
             if (this.receipts.read(input.reviewId)?.state === 'committing'
               || error instanceof SessionConsolidationError) throw error
-            throw new SessionConsolidationRunError('commit-failed', 'consolidation commit failed before durable intent')
+            throw new SessionConsolidationRunError('commit-failed', 'consolidation commit failed before durable intent', { cause: error })
           }
         } catch (error: unknown) {
           const current = this.receipts.read(input.reviewId)
@@ -256,6 +260,7 @@ export class SessionConsolidationRunner {
       const receipt = this.receipts.read(pending.reviewId)
       if (receipt === undefined) throw new SessionConsolidationRunError('pending-recovery', 'pending receipt disappeared')
       if (receipt.state === 'committed' || receipt.state === 'no-change' || receipt.state === 'target-conflict') {
+        this.inChatStore?.clear(receipt.sourceSessionId)
         return { outcome: receipt.state, recovered: true, receipt }
       }
       if (receipt.state !== 'committing') {
@@ -270,21 +275,24 @@ export class SessionConsolidationRunner {
           completedAt: this.receipts.timestamp(),
         }
         this.receipts.write(completed)
+        this.inChatStore?.clear(receipt.sourceSessionId)
         return { outcome: 'committed', recovered: true, receipt: completed }
       }
       const attempt = receipt.attempts.at(-1)
       if (attempt?.workerSessionId === undefined || attempt.workerSessionId === null) {
-        if (this.worker.config.persistWorkerSessions) {
-          throw new SessionConsolidationRunError('pending-recovery', 'committing receipt has no worker Session')
-        }
+        this.debug?.record({ reviewId: receipt.reviewId, attempt: attempt?.attempt ?? 0 }, 'runner-ephemeral-recovery-fallback', {
+          reason: 'missing-worker-session-id',
+        })
         this.receipts.write({ ...receipt, state: 'internal-error', completedAt: this.receipts.timestamp() })
         return undefined
       }
       try {
         const plan = await this.replay.loadRecoveryPlan(attempt.workerSessionId, receipt, workspace, signal)
-        return await this.commits.recoverReceiptWithinReviewLock(receipt, target, plan)
+        const recovered = await this.commits.recoverReceiptWithinReviewLock(receipt, target, plan)
+        this.inChatStore?.clear(receipt.sourceSessionId)
+        return recovered
       } catch (cause: unknown) {
-        if (this.worker.config.persistWorkerSessions) throw cause
+        if (this.worker.config.persistWorkerSessions && !isMissingWorkerSessionError(cause)) throw cause
         this.debug?.failure({ reviewId: receipt.reviewId, attempt: attempt.attempt }, 'runner-ephemeral-recovery-fallback', cause)
         this.receipts.write({ ...receipt, state: 'internal-error', completedAt: this.receipts.timestamp() })
         return undefined
@@ -296,8 +304,8 @@ export class SessionConsolidationRunner {
 export type SessionConsolidationRunErrorCode = 'pending-recovery' | 'worker-mismatch' | 'commit-failed'
 
 export class SessionConsolidationRunError extends Error {
-  constructor(readonly code: SessionConsolidationRunErrorCode, message: string) {
-    super(message)
+  constructor(readonly code: SessionConsolidationRunErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options)
     this.name = 'SessionConsolidationRunError'
   }
 }
@@ -332,6 +340,21 @@ function classifyFailure(
 }
 
 const MALFORMED_JSON_PATTERN = /MALFORMED_RESPONSE|Expected .* in JSON|after property value in JSON|Unterminated string in JSON|Unexpected token .* in JSON/iu
+
+const MISSING_WORKER_SESSION_PATTERN = /\bENOENT\b|not[- ]found|does not exist|no such file|unknown session/iu
+
+function isMissingWorkerSessionError(error: unknown, depth = 0): boolean {
+  if (error === null || error === undefined || depth > 4) return false
+  if (error instanceof SessionConsolidationError && error.code === 'not-found') return true
+  if (typeof error === 'object') {
+    const code = (error as { code?: unknown }).code
+    if (code === 'ENOENT' || code === 'not-found' || code === 'ERR_SESSION_NOT_FOUND') return true
+    const message = (error as { message?: unknown }).message
+    if (typeof message === 'string' && MISSING_WORKER_SESSION_PATTERN.test(message)) return true
+    if ('cause' in error) return isMissingWorkerSessionError((error as { cause?: unknown }).cause, depth + 1)
+  }
+  return typeof error === 'string' && MISSING_WORKER_SESSION_PATTERN.test(error)
+}
 
 function isMalformedResponseFailure(error: unknown, depth = 0): boolean {
   if (error === null || error === undefined || depth > 4) return false

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -153,6 +153,174 @@ describe('WorkerSessionPlanReplay', () => {
     }, consolidator)
     await expect(replay.loadPlan('worker', input)).resolves.toMatchObject({
       proposal: { outcome: 'changes', changes: [{ action: 'put', record: { name: 'replayed-rule' } }] },
+    })
+  })
+
+  it('ignores malformed drafts and rejected final proposals when tool/result confirms an accepted final proposal', async () => {
+    const { input, consolidator, events } = await fixture()
+    const validCallArgs = (events[1] as { data: { arguments: string } }).data.arguments
+    const auditedEvents = [
+      events[0],
+      {
+        type: 'tool/call',
+        seq: 1,
+        data: { callId: 'call-malformed', name: CONSOLIDATION_PROPOSAL_TOOL, arguments: '{bad json' },
+      },
+      {
+        type: 'tool/result',
+        seq: 2,
+        data: { error: 'invalid JSON', message: { isError: true, source: { callId: 'call-malformed' } } },
+      },
+      {
+        type: 'tool/call',
+        seq: 3,
+        data: { callId: 'call-rejected-final', name: CONSOLIDATION_PROPOSAL_TOOL, arguments: JSON.stringify({ final: true, outcome: 'changes', changes: [] }) },
+      },
+      {
+        type: 'tool/result',
+        seq: 4,
+        data: {
+          message: {
+            source: { callId: 'call-rejected-final' },
+            content: [{ type: 'text', text: JSON.stringify({ accepted: false, message: 'changes must not be empty' }) }],
+          },
+        },
+      },
+      {
+        type: 'tool/call',
+        seq: 5,
+        data: { callId: 'call-accepted-final', name: CONSOLIDATION_PROPOSAL_TOOL, arguments: validCallArgs },
+      },
+      {
+        type: 'tool/result',
+        seq: 6,
+        data: {
+          message: {
+            source: { callId: 'call-accepted-final' },
+            content: [{ type: 'text', text: JSON.stringify({ accepted: true, message: 'accepted' }) }],
+          },
+        },
+      },
+    ]
+
+    const replay = new WorkerSessionPlanReplay({
+      async listSnapshots() { return [] },
+      async inspect() { return { meta: { id: 'worker', createdAt: 1 }, events: auditedEvents } },
+    }, consolidator)
+    await expect(replay.loadPlan('worker', input)).resolves.toMatchObject({
+      proposal: { outcome: 'changes', changes: [{ action: 'put', record: { name: 'replayed-rule' } }] },
+    })
+
+    // If no final proposal was accepted, replay must fail.
+    const rejectedOnly = auditedEvents.slice(0, 5)
+    const rejectedReplay = new WorkerSessionPlanReplay({
+      async listSnapshots() { return [] },
+      async inspect() { return { meta: { id: 'worker', createdAt: 1 }, events: rejectedOnly } },
+    }, consolidator)
+    await expect(rejectedReplay.loadPlan('worker', input)).rejects.toThrow(/exactly one final proposal/)
+  })
+
+  it('matches Workspace revisions during recovery even when hand-edited YAML formatting differs', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-memory-replay-yaml-'))
+    roots.push(root)
+    const store = new MarkdownMemoryStore(new Context(), join(root, 'memory'))
+    store.initialize()
+    const scope = store.scopeForCwd('/work/yaml-format')
+    const empty = await store.readWorkspace(scope)
+    await store.commitWorkspace({
+      scope,
+      expectedRevision: empty.revision,
+      changes: [{
+        action: 'put',
+        record: {
+          name: 'existing-rule',
+          description: 'Hand editable YAML.',
+          type: 'project',
+          content: 'Keep formatting resilient.\n',
+        },
+      }],
+    })
+    // Rewrite with different YAML key order and quoted scalar formatting.
+    writeFileSync(
+      join(scope.directory, 'existing-rule.md'),
+      '---\ndescription: "Hand editable YAML."\nmetadata:\n  type: "project"\nname: "existing-rule"\n---\n\nKeep formatting resilient.\n',
+      'utf8',
+    )
+
+    const snapshot = {
+      header: { id: 'source-session', createdAt: 42, cwd: '/work/yaml-format' },
+      revision: 'source:a',
+    }
+    const consolidator = new SessionConsolidator(store, {
+      async listSnapshots() { return [snapshot] },
+      async inspect() {
+        return {
+          meta: snapshot.header,
+          events: [{ seq: 0, type: 'user/message', data: {
+            content: [{ type: 'text', text: 'Update rule.' }],
+            source: { kind: 'user' },
+          } }],
+        }
+      },
+    }, { get() { return undefined } })
+    const input = await consolidator.prepare('source-session')
+    const proposal = {
+      outcome: 'changes',
+      changes: [{
+        action: 'put',
+        record: {
+          name: 'new-rule',
+          description: 'Added after hand edit.',
+          type: 'feedback',
+          content: 'Recovery should succeed.',
+        },
+        evidence: [{ fromSeq: 0, toSeq: 0 }],
+      }],
+    }
+    const plan = consolidator.planProposal(input, proposal)
+    const events = [
+      {
+        type: 'user/message',
+        seq: 0,
+        data: {
+          role: 'user',
+          source: { kind: 'plugin:dsh-memory' },
+          content: [{ type: 'text', text: renderConsolidationWorkerInput(input) }],
+        },
+      },
+      {
+        type: 'tool/call',
+        seq: 1,
+        data: { callId: 'c1', name: CONSOLIDATION_PROPOSAL_TOOL, arguments: JSON.stringify({ final: true, ...proposal }) },
+      },
+      {
+        type: 'tool/result',
+        seq: 2,
+        data: { message: { source: { callId: 'c1' }, content: [{ type: 'text', text: JSON.stringify({ accepted: true, message: 'ok' }) }] } },
+      },
+    ]
+    const receipt: ConsolidationReceipt = {
+      format: 1,
+      reviewId: input.reviewId,
+      consolidatorVersion: input.consolidatorVersion,
+      sourceSessionId: input.source.sessionId,
+      sourceRevision: input.source.revision,
+      coveredSeq: { from: 0, to: 0 },
+      workspaceKey: input.workspace.scope.key,
+      beforeRevision: input.workspace.revision,
+      plannedAfterRevision: plan.preview.revision,
+      state: 'committing',
+      attempts: [{ attempt: 1, workerSessionId: 'worker', provider: 'test', model: 'test', status: 'proposed' }],
+      proposalHash: 'sha256:test',
+      changes: [],
+      createdAt: '2026-12-13T00:00:00.000Z',
+    }
+    const replay = new WorkerSessionPlanReplay({
+      async listSnapshots() { return [] },
+      async inspect() { return { meta: { id: 'worker', createdAt: 1 }, events } },
+    }, consolidator)
+    await expect(replay.loadRecoveryPlan('worker', receipt, input.workspace)).resolves.toMatchObject({
+      preview: { revision: plan.preview.revision },
     })
   })
 })

@@ -138,7 +138,7 @@ export class MarkdownMemoryStore extends Service {
     if (!existsSync(globalPath)) atomicWrite(globalPath, DEFAULT_GLOBAL)
   }
 
-  /** Resolve one absolute cwd into the v0.1 lexical Workspace identity. */
+  /** Resolve one absolute cwd into its lexical Workspace identity. */
   scopeForCwd(cwd: string): WorkspaceScope {
     if (!isAbsolute(cwd)) throw new MemoryValidationError(`workspace cwd must be absolute: ${cwd}`)
     const normalized = resolve(cwd)
@@ -231,13 +231,19 @@ export class MarkdownMemoryStore extends Service {
 
   /** Enumerate Browser-safe summaries for every valid Workspace directory. */
   listWorkspaces(): WorkspaceListResponse {
-    const workspaces = this.discoverWorkspaces().map((workspace) => {
-      const view = readWorkspaceDirectory(workspace.directory)
-      return {
-        workspaceId: workspace.workspaceId,
-        displayName: workspace.displayName,
-        revision: view.revision,
-        recordCount: view.records.length,
+    const workspaces = this.discoverWorkspaces().flatMap((workspace) => {
+      try {
+        const view = readWorkspaceDirectory(workspace.directory)
+        return [{
+          workspaceId: workspace.workspaceId,
+          displayName: workspace.displayName,
+          revision: view.revision,
+          recordCount: view.records.length,
+        }]
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error)
+        this.ctx.logger?.warn?.(`dsh-memory: skipped unreadable Workspace ${workspace.key}: ${message}`)
+        return []
       }
     })
     return { workspaces }
@@ -475,10 +481,11 @@ function readWorkspaceDirectory(requestedDirectory: string): WorkspaceMemoryView
     .filter(entry => entry.isFile() && entry.name.endsWith('.md') && entry.name !== INDEX_FILENAME)
     .map(entry => entry.name)
     .sort()
-  const sources = files.map(filename => [filename, normalizeMarkdown(readFileSync(join(directory, filename), 'utf8'))] as const)
-  const records = sources.map(([filename, source]) => parseWorkspaceRecord(filename, source))
-  const index = renderIndex(records)
-  return { records, index, revision: workspaceRevision(sources) }
+  const records = files.map(filename => parseWorkspaceRecord(
+    filename,
+    normalizeMarkdown(readFileSync(join(directory, filename), 'utf8')),
+  ))
+  return workspaceMemoryViewOf(records)
 }
 
 /** Resolve `$DSH_HOME/memory`, falling back to `~/.dsh/memory` via `os.homedir()`. */
@@ -668,8 +675,20 @@ function normalizeMarkdown(content: string): string {
 function atomicWrite(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true })
   const temporary = `${path}.tmp-${randomUUID()}`
-  writeFileSync(temporary, normalizeMarkdown(content), 'utf8')
-  renameSync(temporary, path)
+  let renamed = false
+  try {
+    writeFileSync(temporary, normalizeMarkdown(content), 'utf8')
+    renameSync(temporary, path)
+    renamed = true
+  } finally {
+    if (!renamed) {
+      try {
+        rmSync(temporary, { force: true })
+      } catch {
+        // Preserve the original failure if temporary cleanup also fails.
+      }
+    }
+  }
 }
 
 function slugify(value: string): string {
