@@ -20,14 +20,15 @@
 - 用户按需开启的本地脱敏 JSONL debug 日志；
 - Host、Browser、协议和 Store 的基础测试；
 - 本地 Bundle 安装、Web boot、Client bundle 与代表性 RPC 冒烟；
-- **Fork 增强（`@sillht/dsh-memory` v1.0.0 ~ v1.3.2）**：
+- **Fork 增强（`@sillht/dsh-memory` v1.0.0 ~ v1.3.3）**：
   - `v1.0.0`：Windows 默认记忆路径修复（`os.homedir()`）、真实绝对 Debug 路径展示、`MALFORMED_RESPONSE` 自动重试 1 次、DSH v4 replay 兼容；
   - `v1.1.0`：插件级点击排队串行整理队列（支持取消/清空排队，关闭设置页后台继续执行）；
   - `v1.2.0`：默认无痕整理（不落盘临时会话、不创建 `Memory Consolidation` 工作区、精准清理 shadow/projcache 残留、无痕 `committing` 恢复降级与可选审计开关）；
   - `v1.2.1`：缺失会话 `ENOENT` 结构化错误、损坏 receipt 隔离与损坏 `settings.yml` 安全降级（[Issue #2](https://github.com/sillht/dsh-memory/issues/2) / [PR #3](https://github.com/sillht/dsh-memory/pull/3)）；
   - `v1.2.2`：通过 `.workspace.json` 保留并原样显示中文/特殊字符工作区名、后台整理 `maxSteps` 硬刹车、`GLOBAL.md` 防空白覆盖及提示词契约对齐（[PR #8](https://github.com/sillht/dsh-memory/pull/8) / [PR #13](https://github.com/sillht/dsh-memory/pull/13)）；
   - `v1.3.1`：适配 DSH `0.3.0-rc.1`（`foldSurface` 迁至 `@deepseek-ai/dsh-session-store`、补齐 `engines.dsh` 与 React 19 `peerDependencies`）、冷会话标题改用 `sessionData.getStatesFromCache(header, ['title'], { acceptLowerFormatVersion: true })`、过滤非顶层 `subagent`/`side` 会话并标记分叉会话（[Issue #14](https://github.com/sillht/dsh-memory/issues/14) / [PR #16](https://github.com/sillht/dsh-memory/pull/16)）；
-  - `v1.3.2`：工作区记忆「派生索引」与单条「记忆记录」默认折叠为单行摘要，支持按需展开编辑及「全部展开 / 全部折叠」（[Issue #17](https://github.com/sillht/dsh-memory/issues/17) / [PR #18](https://github.com/sillht/dsh-memory/pull/18)）。
+  - `v1.3.2`：工作区记忆「派生索引」与单条「记忆记录」默认折叠为单行摘要，支持按需展开编辑及「全部展开 / 全部折叠」（[Issue #17](https://github.com/sillht/dsh-memory/issues/17) / [PR #18](https://github.com/sillht/dsh-memory/pull/18)）；
+  - `v1.3.3`：设置页 UI 全面重构，接入 DSH `--dsw-alias-*` 主题变量、改为窄窗纯上下单栏细线条布局、横向工作区胶囊一步切换、右置 SVG 旋转箭头、全局记忆估算 token 展示与醒目底部保存状态胶囊（[Issue #19](https://github.com/sillht/dsh-memory/issues/19)）。
 
 ## M1：Workspace 管理
 
