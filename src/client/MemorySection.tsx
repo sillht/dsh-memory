@@ -224,6 +224,22 @@ export function groupSessionsByWorkspace(sessions: readonly SessionSummary[]): S
   })
 }
 
+/** Toggle expansion state for one Workspace memory draft card without mutating the input set. */
+export function toggleExpandedDraftId(expanded: ReadonlySet<string>, draftId: string): Set<string> {
+  const next = new Set(expanded)
+  if (next.has(draftId)) next.delete(draftId)
+  else next.add(draftId)
+  return next
+}
+
+/** Return true only when at least one draft exists and every draft is currently expanded. */
+export function areAllDraftsExpanded(
+  drafts: readonly Pick<WorkspaceDraftRecord, 'draftId'>[],
+  expanded: ReadonlySet<string>,
+): boolean {
+  return drafts.length > 0 && drafts.every(draft => expanded.has(draft.draftId))
+}
+
 /** Render status plus Global, Workspaces, and Sessions tabs. */
 export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   const { t } = props
@@ -237,6 +253,8 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<WorkspaceId>()
   const [workspace, setWorkspace] = useState<WorkspaceReadResponse>()
   const [workspaceDrafts, setWorkspaceDrafts] = useState<WorkspaceDraftRecord[]>([])
+  const [indexExpanded, setIndexExpanded] = useState(false)
+  const [expandedDraftIds, setExpandedDraftIds] = useState<ReadonlySet<string>>(() => new Set())
   const [sessionBusy, setSessionBusy] = useState(false)
   const [sessions, setSessions] = useState<SessionListResponse>()
   const [selectedSessionWorkspaceKey, setSelectedSessionWorkspaceKey] = useState<string>()
@@ -313,6 +331,8 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   const readWorkspace = async (workspaceId: WorkspaceId, signal?: AbortSignal): Promise<void> => {
     setSelectedWorkspaceId(workspaceId)
     setWorkspace(undefined)
+    setIndexExpanded(false)
+    setExpandedDraftIds(new Set())
     setWorkspaceBusy(true)
     setError(undefined)
     try {
@@ -338,10 +358,14 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
         setSelectedWorkspaceId(undefined)
         setWorkspace(undefined)
         setWorkspaceDrafts([])
+        setIndexExpanded(false)
+        setExpandedDraftIds(new Set())
       } else {
         setSelectedWorkspaceId(target.workspaceId)
         setWorkspace(undefined)
         setWorkspaceDrafts([])
+        setIndexExpanded(false)
+        setExpandedDraftIds(new Set())
         const next = await props.api.readWorkspace(target.workspaceId, signal)
         setWorkspace(next)
         setWorkspaceDrafts(draftsFrom(next.records))
@@ -491,18 +515,33 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
       name = `new-memory-${suffix}`
     }
     workspaceDraftSequence += 1
+    const nextDraftId = `new:${workspaceDraftSequence}`
     setWorkspaceDrafts(current => [...current, {
-      draftId: `new:${workspaceDraftSequence}`,
+      draftId: nextDraftId,
       name,
       description: '',
       type: 'project',
       content: '',
     }])
+    setExpandedDraftIds(current => {
+      const next = new Set(current)
+      next.add(nextDraftId)
+      return next
+    })
+  }
+
+  const toggleAllWorkspaceRecords = (): void => {
+    if (areAllDraftsExpanded(workspaceDrafts, expandedDraftIds)) {
+      setExpandedDraftIds(new Set())
+    } else {
+      setExpandedDraftIds(new Set(workspaceDrafts.map(record => record.draftId)))
+    }
   }
 
   const discardWorkspaceChanges = (): void => {
     if (workspace === undefined) return
     setWorkspaceDrafts(draftsFrom(workspace.records))
+    setExpandedDraftIds(new Set())
     setError(undefined)
   }
 
@@ -632,16 +671,36 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                   <h3 style={memorySectionStyles.workspaceTitle}>{workspace.displayName}</h3>
                   <span style={memorySectionStyles.muted}>{t('recordCount', { count: workspaceDrafts.length })}</span>
                 </header>
-                <section>
-                  <h4>{t('workspaceIndex')}</h4>
-                  <pre style={memorySectionStyles.workspaceIndex}>{workspace.index}</pre>
+                <section style={memorySectionStyles.collapsibleSection}>
+                  <button
+                    type="button"
+                    aria-expanded={indexExpanded}
+                    style={memorySectionStyles.collapseToggle}
+                    onClick={() => { setIndexExpanded(current => !current) }}
+                  >
+                    <span aria-hidden="true" style={memorySectionStyles.collapseChevron}>{indexExpanded ? '▾' : '▸'}</span>
+                    <strong style={memorySectionStyles.collapseTitle}>{t('workspaceIndex')}</strong>
+                  </button>
+                  {indexExpanded ? <pre style={memorySectionStyles.workspaceIndex}>{workspace.index}</pre> : null}
                 </section>
                 <section>
                   <header style={memorySectionStyles.recordSectionHeading}>
                     <h4 style={memorySectionStyles.recordSectionTitle}>{t('workspaceRecords')}</h4>
-                    <MemoryButton type="button" style={memorySectionStyles.button} disabled={workspaceBusy} onClick={addWorkspaceRecord}>
-                      {t('addRecord')}
-                    </MemoryButton>
+                    <div style={memorySectionStyles.actions}>
+                      {workspaceDrafts.length > 0 ? (
+                        <MemoryButton
+                          type="button"
+                          style={memorySectionStyles.button}
+                          disabled={workspaceBusy}
+                          onClick={toggleAllWorkspaceRecords}
+                        >
+                          {areAllDraftsExpanded(workspaceDrafts, expandedDraftIds) ? t('collapseAll') : t('expandAll')}
+                        </MemoryButton>
+                      ) : null}
+                      <MemoryButton type="button" style={memorySectionStyles.button} disabled={workspaceBusy} onClick={addWorkspaceRecord}>
+                        {t('addRecord')}
+                      </MemoryButton>
+                    </div>
                   </header>
                   {draftIssue === undefined ? null : (
                     <p role="alert" style={memorySectionStyles.validation}>
@@ -656,65 +715,98 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                   )}
                   {workspaceDrafts.length === 0 ? <p style={memorySectionStyles.muted}>{t('workspaceNoRecords')}</p> : null}
                   <div style={memorySectionStyles.recordList}>
-                    {workspaceDrafts.map(record => (
-                      <article key={record.draftId} style={memorySectionStyles.recordCard}>
+                    {workspaceDrafts.map((record) => {
+                      const isExpanded = expandedDraftIds.has(record.draftId)
+                      return (
+                      <article key={record.draftId} style={isExpanded ? memorySectionStyles.recordCard : memorySectionStyles.recordCardCollapsed}>
                         <header style={memorySectionStyles.recordHeading}>
-                          <strong>{record.name || t('newRecord')}</strong>
-                          <MemoryButton
+                          <button
                             type="button"
-                            variant="danger"
-                            style={memorySectionStyles.dangerButton}
-                            disabled={workspaceBusy}
-                            onClick={() => { setWorkspaceDrafts(current => current.filter(candidate => candidate.draftId !== record.draftId)) }}
+                            aria-expanded={isExpanded}
+                            style={memorySectionStyles.recordToggle}
+                            onClick={() => { setExpandedDraftIds(current => toggleExpandedDraftId(current, record.draftId)) }}
                           >
-                            {t('deleteRecord')}
-                          </MemoryButton>
-                        </header>
-                        <div style={memorySectionStyles.recordFields}>
-                          <label style={memorySectionStyles.field}>
-                            <span>{t('recordName')}</span>
-                            <input
-                              style={memorySectionStyles.input}
-                              value={record.name}
+                            <span aria-hidden="true" style={memorySectionStyles.collapseChevron}>{isExpanded ? '▾' : '▸'}</span>
+                            <div style={memorySectionStyles.recordSummary}>
+                              <div style={memorySectionStyles.sessionTitleRow}>
+                                <strong style={memorySectionStyles.sessionTitle}>{record.name || t('newRecord')}</strong>
+                                <span style={memorySectionStyles.recordTypeBadge}>{record.type}</span>
+                              </div>
+                              {!isExpanded && record.description.trim() !== '' ? (
+                                <span style={memorySectionStyles.recordSummaryDescription}>{record.description}</span>
+                              ) : null}
+                            </div>
+                          </button>
+                          {isExpanded ? (
+                            <MemoryButton
+                              type="button"
+                              variant="danger"
+                              style={memorySectionStyles.dangerButton}
                               disabled={workspaceBusy}
-                              onChange={event => { updateWorkspaceDraft(record.draftId, { name: event.target.value }) }}
-                            />
-                          </label>
-                          <label style={memorySectionStyles.field}>
-                            <span>{t('recordType')}</span>
-                            <select
-                              style={memorySectionStyles.input}
-                              value={record.type}
-                              disabled={workspaceBusy}
-                              onChange={event => { updateWorkspaceDraft(record.draftId, { type: event.target.value as WorkspaceRecordView['type'] }) }}
+                              onClick={() => {
+                                setWorkspaceDrafts(current => current.filter(candidate => candidate.draftId !== record.draftId))
+                                setExpandedDraftIds(current => {
+                                  if (!current.has(record.draftId)) return current
+                                  const next = new Set(current)
+                                  next.delete(record.draftId)
+                                  return next
+                                })
+                              }}
                             >
-                              <option value="feedback">feedback</option>
-                              <option value="project">project</option>
-                              <option value="reference">reference</option>
-                            </select>
-                          </label>
-                        </div>
-                        <label style={memorySectionStyles.field}>
-                          <span>{t('recordDescription')}</span>
-                          <input
-                            style={memorySectionStyles.input}
-                            value={record.description}
-                            disabled={workspaceBusy}
-                            onChange={event => { updateWorkspaceDraft(record.draftId, { description: event.target.value }) }}
-                          />
-                        </label>
-                        <label style={memorySectionStyles.field}>
-                          <span>{t('recordContent')}</span>
-                          <textarea
-                            style={memorySectionStyles.recordEditor}
-                            value={record.content}
-                            disabled={workspaceBusy}
-                            spellCheck={false}
-                            onChange={event => { updateWorkspaceDraft(record.draftId, { content: event.target.value }) }}
-                          />
-                        </label>
+                              {t('deleteRecord')}
+                            </MemoryButton>
+                          ) : null}
+                        </header>
+                        {isExpanded ? (
+                          <>
+                            <div style={memorySectionStyles.recordFields}>
+                              <label style={memorySectionStyles.field}>
+                                <span>{t('recordName')}</span>
+                                <input
+                                  style={memorySectionStyles.input}
+                                  value={record.name}
+                                  disabled={workspaceBusy}
+                                  onChange={event => { updateWorkspaceDraft(record.draftId, { name: event.target.value }) }}
+                                />
+                              </label>
+                              <label style={memorySectionStyles.field}>
+                                <span>{t('recordType')}</span>
+                                <select
+                                  style={memorySectionStyles.input}
+                                  value={record.type}
+                                  disabled={workspaceBusy}
+                                  onChange={event => { updateWorkspaceDraft(record.draftId, { type: event.target.value as WorkspaceRecordView['type'] }) }}
+                                >
+                                  <option value="feedback">feedback</option>
+                                  <option value="project">project</option>
+                                  <option value="reference">reference</option>
+                                </select>
+                              </label>
+                            </div>
+                            <label style={memorySectionStyles.field}>
+                              <span>{t('recordDescription')}</span>
+                              <input
+                                style={memorySectionStyles.input}
+                                value={record.description}
+                                disabled={workspaceBusy}
+                                onChange={event => { updateWorkspaceDraft(record.draftId, { description: event.target.value }) }}
+                              />
+                            </label>
+                            <label style={memorySectionStyles.field}>
+                              <span>{t('recordContent')}</span>
+                              <textarea
+                                style={memorySectionStyles.recordEditor}
+                                value={record.content}
+                                disabled={workspaceBusy}
+                                spellCheck={false}
+                                onChange={event => { updateWorkspaceDraft(record.draftId, { content: event.target.value }) }}
+                              />
+                            </label>
+                          </>
+                        ) : null}
                       </article>
-                    ))}
+                      )
+                    })}
                   </div>
                   <div style={{ ...memorySectionStyles.actions, ...memorySectionStyles.workspaceActions }}>
                     <MemoryButton type="button" style={memorySectionStyles.button} disabled={workspaceBusy || !workspaceDirty} onClick={discardWorkspaceChanges}>
@@ -1074,11 +1166,20 @@ export const memorySectionStyles: Record<string, React.CSSProperties> = {
   workspaceHeading: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline', gap: 8, minWidth: 0 },
   workspaceTitle: { margin: 0, overflowWrap: 'anywhere' },
   workspaceIndex: { margin: 0, padding: 12, maxWidth: '100%', minWidth: 0, overflowX: 'auto', boxSizing: 'border-box', borderRadius: 8, background: 'rgba(127,127,127,0.08)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
-  recordList: { display: 'grid', gap: 12, minWidth: 0 },
+  collapsibleSection: { display: 'grid', gap: 8, minWidth: 0 },
+  collapseToggle: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', padding: '8px 10px', border: '1px solid rgba(127,127,127,0.28)', borderRadius: 8, background: 'rgba(127,127,127,0.06)', color: 'inherit', cursor: 'pointer', textAlign: 'left' },
+  collapseChevron: { flex: '0 0 auto', width: 14, textAlign: 'center', opacity: 0.72, fontSize: 13 },
+  collapseTitle: { fontSize: 14, fontWeight: 600 },
+  recordList: { display: 'grid', gap: 10, minWidth: 0 },
   recordSectionHeading: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12 },
   recordSectionTitle: { margin: 0 },
   recordCard: { display: 'grid', gap: 12, padding: 14, minWidth: 0, border: '1px solid rgba(127,127,127,0.3)', borderRadius: 10 },
-  recordHeading: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, minWidth: 0 },
+  recordCardCollapsed: { display: 'grid', gap: 0, padding: '10px 14px', minWidth: 0, border: '1px solid rgba(127,127,127,0.28)', borderRadius: 10 },
+  recordHeading: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, minWidth: 0 },
+  recordToggle: { display: 'flex', alignItems: 'flex-start', gap: 8, flex: '1 1 220px', minWidth: 0, padding: 0, border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left' },
+  recordSummary: { display: 'grid', gap: 3, flex: '1 1 auto', minWidth: 0 },
+  recordTypeBadge: { width: 'fit-content', whiteSpace: 'nowrap', padding: '1px 6px', borderRadius: 999, background: 'rgba(127,127,127,0.14)', color: 'inherit', opacity: 0.8, lineHeight: 1.4, fontSize: 11, fontWeight: 500 },
+  recordSummaryDescription: { display: 'block', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: 0.72, fontSize: 13 },
   recordFields: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))', gap: 12, minWidth: 0 },
   field: { display: 'grid', gap: 6, minWidth: 0 },
   input: { width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box', padding: '8px 10px', border: '1px solid rgba(127,127,127,0.4)', borderRadius: 8, background: 'rgba(127,127,127,0.06)', color: 'inherit' },

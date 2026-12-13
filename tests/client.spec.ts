@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { apply, inject, type BrowserContext } from '../src/client/index.ts'
 import { ConsolidationQueue } from '../src/client/consolidation-queue.ts'
 import {
+  areAllDraftsExpanded,
   buildWorkspaceChanges,
   formatSessionCreatedAt,
   groupSessionsByWorkspace,
@@ -10,6 +11,7 @@ import {
   memoryButtonPressedStyle,
   memorySectionStyles,
   sessionIsConsolidated,
+  toggleExpandedDraftId,
   workspaceDraftIssue,
   type WorkspaceDraftRecord,
 } from '../src/client/MemorySection.tsx'
@@ -509,5 +511,38 @@ describe('ConsolidationQueue', () => {
     const secondMount = registration!.inject()
     expect(firstMount.queue).toBeInstanceOf(ConsolidationQueue)
     expect(secondMount.queue).toBe(firstMount.queue)
+  })
+})
+
+describe('Workspace memory collapsible cards', () => {
+  it('toggles single draft expansion without mutating the previous set', () => {
+    const initial = new Set<string>()
+    const opened = toggleExpandedDraftId(initial, 'existing:cloud-deployment-plan')
+    expect(initial.size).toBe(0)
+    expect(opened.has('existing:cloud-deployment-plan')).toBe(true)
+
+    const closed = toggleExpandedDraftId(opened, 'existing:cloud-deployment-plan')
+    expect(closed.size).toBe(0)
+    expect(opened.has('existing:cloud-deployment-plan')).toBe(true)
+  })
+
+  it('tracks whether all drafts are expanded and exposes balanced collapse locales', () => {
+    const drafts = [
+      { draftId: 'existing:alpha' },
+      { draftId: 'existing:beta' },
+    ]
+    expect(areAllDraftsExpanded([], new Set())).toBe(false)
+    expect(areAllDraftsExpanded(drafts, new Set())).toBe(false)
+    expect(areAllDraftsExpanded(drafts, new Set(['existing:alpha']))).toBe(false)
+    expect(areAllDraftsExpanded(drafts, new Set(['existing:alpha', 'existing:beta']))).toBe(true)
+    expect(zh.expandAll).toBe('全部展开')
+    expect(zh.collapseAll).toBe('全部折叠')
+    expect(en.expandAll).toBe('Expand all')
+    expect(en.collapseAll).toBe('Collapse all')
+    expect(memorySectionStyles.recordSummaryDescription).toMatchObject({
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+    })
   })
 })
