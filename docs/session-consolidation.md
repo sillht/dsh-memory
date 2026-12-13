@@ -20,7 +20,7 @@ M3-A 至 M3-E 及 Fork 增强（v1.0.0 ~ v1.3.2）均已实现：稳定输入、
 
 ### 2.1 目标
 
-- 从一个持久化 Session 的完整逻辑事件中提取可复用的来源 Workspace 记忆（Global 仅在对话内通过 `memory_update` 显式修改）；
+- 从一个持久化 Session 的完整逻辑事件中提取可复用的来源 Workspace 记忆（Global 仅支持在插件设置页手动编辑或在对话内通过 `memory_update` 显式修改）；
 - 由模型判断语义，由 Host 决定 scope、校验 proposal、检查 revision 并提交；
 - 默认以无痕模式运行（不留临时会话、不创建 `Memory Consolidation` 工作区、自动清理 shadow/缓存残留），并在开启审计开关时保留可回放的独立 worker Session；
 - 成功、无变化、取消、冲突、非法输出和 Provider 失败都有稳定 receipt；
@@ -34,6 +34,7 @@ M3-A 至 M3-E 及 Fork 增强（v1.0.0 ~ v1.3.2）均已实现：稳定输入、
 - 不增加向量库、Provider 聚合、importance、tag 或知识图谱；
 - 不让 Browser、worker Agent 或 proposal 直接操作 memory root、cwd、Workspace key 或文件路径；
 - 不把历史 Session 当作第二份长期记忆，也不复制完整对话到 receipt；
+- 不通过离线会话整理修改全局记忆（`GLOBAL.md` 仅支持在插件设置页手动编辑，或在对话内由用户明确要求触发 `memory_update` 写入）；
 - 不整理、不合并子 Agent（`subagent`）与侧边对话（`side`），也不对分叉会话做继承前缀截断（原因与重审条件见 [决策记录](decisions/implemented/bug-fix/2026-12-13-dsh-0.3-compat-and-session-filtering.md)）。
 
 ## 3. 术语与身份
@@ -259,7 +260,7 @@ worker Session 自身保留模型可见输入与原始 proposal，以满足回�
 - 与其他变化一起通过 Host 校验和 Workspace revision CAS；
 - 记录在 receipt 的 change 摘要中。
 
-该能力用于删除已被新证据明确推翻或已不再成立的 Workspace 记忆。Global 使用完整 `replace-global`，不能单独删除片段；模型不能绕过 `MemoryStore` 直接操作文件。
+该能力用于删除已被新证据明确推翻或已不再成立的 Workspace 记忆；离线整理不修改 Global，模型不能绕过 `MemoryStore` 直接操作文件。
 
 ## 8. 阶段四：二次检查与提交
 
@@ -448,7 +449,7 @@ Sessions UI 会直接展示由 Host 解析好的真实绝对路径（例如 `C:\
 ### 13.3 人工 Web 验证
 
 - eligible、live、空白、source changed 和 target conflict 状态；
-- 成功 replace-global/put/delete/no-change 后 Global、Workspace 页面与 Markdown 一致；
+- 成功 put/delete/no-change 后 Workspace 页面与 Markdown 一致，且 `GLOBAL.md` 保持未改动；
 - 刷新或重启后 receipt 状态保持；
 - 相同成功 review 再触发不产生新的模型调用；
 - 发布前补充一次完整整理 GIF。

@@ -61,7 +61,7 @@ Instead of introducing a vector database or a separate memory service, `dsh-memo
 | Global / Workspace isolation | Global stores cross-project preferences; project facts stay in the current Workspace |
 | Claude Code-style progressive disclosure | Global memory and the current Workspace index are provided first; detailed Markdown is opened only when relevant |
 | Safe writes & resilience | The Agent and Web UI share the same write path and refuse to overwrite concurrent changes; corrupted settings/receipts and missing session files degrade gracefully without crashing |
-| Codex-style queued consolidation | Selects finished, stable historical Sessions with **click-to-queue serial execution** (cancel/clear queue anytime; continues running after closing Settings); updates source-Workspace memory only (Global is modified only via explicit in-chat `memory_update`) and auto-retries once on malformed tool JSON |
+| Codex-style queued consolidation | Selects finished, stable historical Sessions with **click-to-queue serial execution** (cancel/clear queue anytime; continues running after closing Settings); updates source-Workspace memory only (Global is edited manually in Settings or updated via explicit in-chat `memory_update`) and auto-retries once on malformed tool JSON |
 | Stealth consolidation by default | Consolidation runs stealthily without persisting temporary worker sessions, creating a `Memory Consolidation` workspace, or leaving shadow/cache residue; an opt-in "Keep consolidation audit sessions" toggle is available in Settings |
 | Observability | Every review keeps a compact result record; optional Debug logs capture resolved paths, stages, and error chains without copying conversation bodies or credentials |
 | Bilingual UI | The Memory pages follow the Chinese or English locale selected by DSH Web / Desktop |
@@ -75,7 +75,7 @@ Agent request
 
 Finished DSH Session
   └─ User clicks consolidate / enqueues for serial processing
-       └─ Dedicated consolidation Agent can iteratively review and propose source-Workspace memory changes (Global is updated only via explicit in-chat calls)
+       └─ Dedicated consolidation Agent can iteratively review and propose source-Workspace memory changes (Global is edited manually in Settings or updated via explicit in-chat calls)
             └─ Host validates evidence, memory scope, and data versions
                  └─ MemoryStore writes atomically, records the result, and cleans up ephemeral traces
 ```

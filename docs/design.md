@@ -130,7 +130,7 @@ Agent 可以在以下情况调用 `memory_update`：
 
 ## 7. Session 整理
 
-Session 整理是第一版核心闭环。它的目标是从一个已经持久化、当前不 live 且带合法 cwd 的 Session 中生成来源 Workspace 的候选变化（Global 记忆仅在对话内通过 `memory_update` 显式修改，不在离线整理中自动改动）。
+Session 整理是第一版核心闭环。它的目标是从一个已经持久化、当前不 live 且带合法 cwd 的 Session 中生成来源 Workspace 的候选变化（Global 记忆仅支持在插件设置页手动编辑或在对话内通过 `memory_update` 显式修改，不在离线整理中自动改动）。
 
 流程：
 
@@ -148,7 +148,7 @@ Session 整理是第一版核心闭环。它的目标是从一个已经持久化
 约束：
 
 - 通过 `SessionPersistence` API 读取，不扫描 JSONL 或假设具体后端；
-- Consolidator 只能修改 source Session 所在 Workspace；Global 仅在对话内显式修改；
+- Consolidator 只能修改 source Session 所在 Workspace；Global 仅支持在插件设置页手动编辑或在对话内显式修改；
 - 模型只提出结构化变化，Host 负责确定性校验和提交；
 - 失败、取消、非法输出或冲突都不能产生部分写入；
 - 完整逻辑事件保留在 Host；模型只接收可回放的 turn evidence，不接收请求元数据、流式片段或工具正文；
