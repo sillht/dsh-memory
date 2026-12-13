@@ -33,7 +33,8 @@ M3-A 至 M3-E 及 Fork 增强（v1.0.0 ~ v1.3.2）均已实现：稳定输入、
 - 不自动调度或无人值守后台批处理（支持 UI 手动点击排队串行整理）；
 - 不增加向量库、Provider 聚合、importance、tag 或知识图谱；
 - 不让 Browser、worker Agent 或 proposal 直接操作 memory root、cwd、Workspace key 或文件路径；
-- 不把历史 Session 当作第二份长期记忆，也不复制完整对话到 receipt。
+- 不把历史 Session 当作第二份长期记忆，也不复制完整对话到 receipt；
+- 不整理、不合并子 Agent（`subagent`）与侧边对话（`side`），也不对分叉会话做继承前缀截断（原因与重审条件见 [决策记录](decisions/implemented/bug-fix/2026-12-13-dsh-0.3-compat-and-session-filtering.md)）。
 
 ## 3. 术语与身份
 
