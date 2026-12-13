@@ -1,7 +1,8 @@
-/** Settings section for Global Memory, Workspace Memory, Session Consolidation, and preferences. */
+/** Settings section for Workspace Memory, Session Consolidation, Global Memory, and preferences. */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ConsolidationQueue } from './consolidation-queue.ts'
+import { ensureMemoryStyles, memorySectionCss } from './styles.ts'
 import type {
   GlobalMemoryView,
   GlobalReplaceResponse,
@@ -55,8 +56,7 @@ export interface MemorySectionInjected {
   readonly queue?: ConsolidationQueue
 }
 
-type Tab = 'global' | 'workspaces' | 'sessions' | 'settings'
-type MemoryButtonVariant = 'default' | 'primary' | 'danger' | 'tab' | 'workspace'
+type Tab = 'workspaces' | 'sessions' | 'global' | 'settings'
 type ErrorState =
   | { readonly kind: 'global-conflict' }
   | { readonly kind: 'workspace-conflict' }
@@ -75,6 +75,24 @@ export interface SessionWorkspaceGroup {
   readonly workspaceId: WorkspaceId | null
   readonly workspaceName: string | null
   readonly sessions: SessionSummary[]
+}
+
+const CJK_CHAR_PATTERN = /[\u3400-\u9FFF\uF900-\uFAFF]/gu
+
+/** Estimate approximate LLM token count without bundling model-specific tokenizers. */
+export function estimateTokens(text: string): number {
+  const trimmed = text.trim()
+  if (trimmed === '') return 0
+  const cjkMatches = trimmed.match(CJK_CHAR_PATTERN)
+  const cjkCount = cjkMatches === null ? 0 : cjkMatches.length
+  const otherCount = trimmed.length - cjkCount
+  return cjkCount + Math.ceil(otherCount / 4)
+}
+
+/** Format an approximate token count compactly (e.g. 520 or 1.4k). */
+export function formatApproxTokens(tokens: number): string {
+  if (tokens < 1000) return String(tokens)
+  return `${(tokens / 1000).toFixed(1)}k`
 }
 
 /** Format a Session timestamp as a compact local date and minute. */
@@ -109,45 +127,6 @@ export function sessionIsSkipped(session: SessionSummary): boolean {
 const UNASSIGNED_SESSION_WORKSPACE = 'unassigned'
 
 let workspaceDraftSequence = 0
-
-interface MemoryButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  readonly variant?: MemoryButtonVariant
-}
-
-/** Button wrapper that keeps hover/press feedback in inline styles. */
-function MemoryButton({
-  variant = 'default',
-  style,
-  disabled,
-  onPointerEnter,
-  onPointerLeave,
-  onPointerDown,
-  onPointerUp,
-  onPointerCancel,
-  onBlur,
-  ...props
-}: MemoryButtonProps): React.JSX.Element {
-  const [hovered, setHovered] = useState(false)
-  const [pressed, setPressed] = useState(false)
-  return (
-    <button
-      {...props}
-      disabled={disabled}
-      style={{
-        ...style,
-        ...(hovered && !disabled ? memoryButtonHoverStyles[variant] : {}),
-        ...(pressed && !disabled ? memoryButtonPressedStyle : {}),
-        ...(disabled ? memoryButtonDisabledStyle : {}),
-      }}
-      onPointerEnter={(event) => { setHovered(true); onPointerEnter?.(event) }}
-      onPointerLeave={(event) => { setHovered(false); setPressed(false); onPointerLeave?.(event) }}
-      onPointerDown={(event) => { setPressed(true); onPointerDown?.(event) }}
-      onPointerUp={(event) => { setPressed(false); onPointerUp?.(event) }}
-      onPointerCancel={(event) => { setPressed(false); onPointerCancel?.(event) }}
-      onBlur={(event) => { setHovered(false); setPressed(false); onBlur?.(event) }}
-    />
-  )
-}
 
 function draftsFrom(records: readonly WorkspaceRecordView[]): WorkspaceDraftRecord[] {
   return records.map(record => ({ ...record, draftId: `existing:${record.name}`, originalName: record.name }))
@@ -240,10 +219,33 @@ export function areAllDraftsExpanded(
   return drafts.length > 0 && drafts.every(draft => expanded.has(draft.draftId))
 }
 
-/** Render status plus Global, Workspaces, and Sessions tabs. */
+function ChevronIcon(): React.JSX.Element {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M6 3.5L10.5 8L6 12.5"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function SaveStatusBadge(props: { readonly dirty: boolean; readonly t: MemoryTranslate }): React.JSX.Element {
+  return (
+    <span className="dsh-mem-save-badge" data-dirty={String(props.dirty)}>
+      <span className="dsh-mem-save-dot" />
+      <span>{props.dirty ? props.t('unsaved') : props.t('saved')}</span>
+    </span>
+  )
+}
+
+/** Render status plus Workspaces, Sessions, Global, and Settings tabs aligned with DSH theme tokens. */
 export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   const { t } = props
-  const [tab, setTab] = useState<Tab>('global')
+  const [tab, setTab] = useState<Tab>('workspaces')
   const [status, setStatus] = useState<MemoryStatus>()
   const [global, setGlobal] = useState<GlobalMemoryView>()
   const [draft, setDraft] = useState('')
@@ -270,7 +272,12 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   const [modelName, setModelName] = useState('')
   const [debugEnabled, setDebugEnabled] = useState(false)
   const [persistWorkerSessions, setPersistWorkerSessions] = useState(false)
+  const [copiedPath, setCopiedPath] = useState(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [error, setError] = useState<ErrorState>()
+
+  const globalDirty = global !== undefined && draft !== global.content
+  const approxGlobalTokens = useMemo(() => estimateTokens(global?.content ?? ''), [global?.content])
   const workspaceChanges = workspace === undefined ? [] : buildWorkspaceChanges(workspace.records, workspaceDrafts)
   const workspaceDirty = workspaceChanges.length > 0
   const draftIssue = workspaceDraftIssue(workspaceDrafts)
@@ -285,10 +292,19 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
     || persistWorkerSessions !== (modelCatalog.persistWorkerSessions ?? false)
   )
 
-  const refresh = useCallback(async (signal?: AbortSignal) => {
+  useEffect(() => {
+    ensureMemoryStyles()
+    return () => {
+      if (copyTimerRef.current !== undefined) {
+        globalThis.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
+
+  const refresh = useCallback(async (signal?: AbortSignal, clearError = true) => {
     if (!props.loopback) return
     setBusy(true)
-    setError(undefined)
+    if (clearError) setError(undefined)
     try {
       const [nextStatus, nextGlobal] = await Promise.all([
         props.api.status(signal),
@@ -303,30 +319,6 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
       if (!signal?.aborted) setBusy(false)
     }
   }, [props.api, props.loopback])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void refresh(controller.signal)
-    return () => { controller.abort() }
-  }, [refresh])
-
-  const save = async (): Promise<void> => {
-    if (global === undefined) return
-    setBusy(true)
-    setError(undefined)
-    try {
-      const result = await props.api.replaceGlobal({ expectedRevision: global.revision, content: draft })
-      if (result.status === 'conflict') {
-        setError({ kind: 'global-conflict' })
-        return
-      }
-      await refresh()
-    } catch (cause: unknown) {
-      setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
-    } finally {
-      setBusy(false)
-    }
-  }
 
   const readWorkspace = async (workspaceId: WorkspaceId, signal?: AbortSignal): Promise<void> => {
     setSelectedWorkspaceId(workspaceId)
@@ -346,13 +338,14 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
     }
   }
 
-  const refreshWorkspaces = async (signal?: AbortSignal): Promise<void> => {
+  const refreshWorkspaces = useCallback(async (signal?: AbortSignal, preferredId?: WorkspaceId, clearError = true): Promise<void> => {
+    if (!props.loopback) return
     setWorkspaceBusy(true)
-    setError(undefined)
+    if (clearError) setError(undefined)
     try {
       const result = await props.api.listWorkspaces(signal)
       setWorkspaces(result.workspaces)
-      const target = result.workspaces.find(entry => entry.workspaceId === selectedWorkspaceId)
+      const target = result.workspaces.find(entry => entry.workspaceId === preferredId)
         ?? result.workspaces[0]
       if (target === undefined) {
         setSelectedWorkspaceId(undefined)
@@ -375,11 +368,37 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
     } finally {
       if (!signal?.aborted) setWorkspaceBusy(false)
     }
+  }, [props.api, props.loopback])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setError(undefined)
+    void refresh(controller.signal, false)
+    void refreshWorkspaces(controller.signal, undefined, false)
+    return () => { controller.abort() }
+  }, [refresh, refreshWorkspaces])
+
+  const saveGlobal = async (): Promise<void> => {
+    if (global === undefined || !globalDirty) return
+    setBusy(true)
+    setError(undefined)
+    try {
+      const result = await props.api.replaceGlobal({ expectedRevision: global.revision, content: draft })
+      if (result.status === 'conflict') {
+        setError({ kind: 'global-conflict' })
+        return
+      }
+      await refresh()
+    } catch (cause: unknown) {
+      setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
+    } finally {
+      setBusy(false)
+    }
   }
 
-  const refreshSessions = useCallback(async (signal?: AbortSignal): Promise<void> => {
+  const refreshSessions = useCallback(async (signal?: AbortSignal, clearError = true): Promise<void> => {
     setSessionBusy(true)
-    setError(undefined)
+    if (clearError) setError(undefined)
     try {
       const next = await props.api.listSessions(signal)
       const groups = groupSessionsByWorkspace(next.sessions)
@@ -443,9 +462,9 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
     }
   }
 
-  const refreshModels = async (signal?: AbortSignal): Promise<void> => {
+  const refreshModels = async (signal?: AbortSignal, clearError = true): Promise<void> => {
     setModelBusy(true)
-    setError(undefined)
+    if (clearError) setError(undefined)
     try {
       const catalog = await props.api.readModels(signal)
       setModelCatalog(catalog)
@@ -461,7 +480,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   }
 
   const saveSettings = async (): Promise<void> => {
-    if (modelCatalog === undefined || modelProvider === '' || modelName === '') return
+    if (modelCatalog === undefined || modelProvider === '' || modelName === '' || !settingsDirty) return
     setModelBusy(true)
     setError(undefined)
     try {
@@ -487,16 +506,17 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   const changeTab = (next: Tab): void => {
     setTab(next)
     setError(undefined)
-    if (next === 'workspaces' && tab !== 'workspaces' && workspaces.length === 0) void refreshWorkspaces()
+    if (next === 'workspaces' && tab !== 'workspaces' && workspaces.length === 0) void refreshWorkspaces(undefined, selectedWorkspaceId)
     if (next === 'sessions' && tab !== 'sessions' && sessions === undefined) void refreshSessions()
     if (next === 'settings' && tab !== 'settings' && modelCatalog === undefined) void refreshModels()
   }
 
   const refreshVisible = async (): Promise<void> => {
-    await refresh()
-    if (tab === 'workspaces') await refreshWorkspaces()
-    if (tab === 'sessions') await refreshSessions()
-    if (tab === 'settings') await refreshModels()
+    setError(undefined)
+    await refresh(undefined, false)
+    if (tab === 'workspaces') await refreshWorkspaces(undefined, selectedWorkspaceId, false)
+    if (tab === 'sessions') await refreshSessions(undefined, false)
+    if (tab === 'settings') await refreshModels(undefined, false)
   }
 
   const updateWorkspaceDraft = (
@@ -559,7 +579,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
         setError({ kind: 'workspace-conflict' })
         return
       }
-      await refreshWorkspaces()
+      await refreshWorkspaces(undefined, workspace.workspaceId)
     } catch (cause: unknown) {
       setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
     } finally {
@@ -567,474 +587,526 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
     }
   }
 
-  if (!props.loopback) {
-    return <section style={memorySectionStyles.page}><h2>{t('title')}</h2><p>{t('loopbackOnly')}</p></section>
+  const copyRootPath = async (): Promise<void> => {
+    if (status?.root === undefined) return
+    const clipboard = globalThis.navigator?.clipboard
+    if (clipboard === undefined || typeof clipboard.writeText !== 'function') return
+    try {
+      await clipboard.writeText(status.root)
+      setCopiedPath(true)
+      if (copyTimerRef.current !== undefined) {
+        globalThis.clearTimeout(copyTimerRef.current)
+      }
+      copyTimerRef.current = globalThis.setTimeout(() => {
+        copyTimerRef.current = undefined
+        setCopiedPath(false)
+      }, 1600)
+    } catch {
+      // Ignore clipboard failures in restricted contexts.
+    }
   }
 
+  if (!props.loopback) {
+    return (
+      <section className="dsh-mem-page">
+        <h2 className="dsh-mem-title">{t('title')}</h2>
+        <p>{t('loopbackOnly')}</p>
+      </section>
+    )
+  }
+
+  const allRecordsExpanded = areAllDraftsExpanded(workspaceDrafts, expandedDraftIds)
+
   return (
-    <section style={memorySectionStyles.page}>
-      <header style={memorySectionStyles.header}>
-        <div style={memorySectionStyles.heading}>
-          <h2 style={memorySectionStyles.title}>{t('title')}</h2>
-          <p style={memorySectionStyles.subtitle}>{t('subtitle')}</p>
+    <section className="dsh-mem-page">
+      <header className="dsh-mem-header">
+        <div className="dsh-mem-header-left">
+          <h2 className="dsh-mem-title">{t('title')}</h2>
+          <span className="dsh-mem-status-line">
+            <span className="dsh-mem-status-dot" />
+            <span>{status === undefined ? t('loading') : t('enabled')}</span>
+            <span>·</span>
+            <span>{t('workspaceSummaryCount', { count: status?.workspaceCount ?? 0 })}</span>
+            <span>·</span>
+            <span>{t('globalApproxTokens', { count: formatApproxTokens(approxGlobalTokens) })}</span>
+          </span>
         </div>
-        <MemoryButton
+        <button
           type="button"
-          style={memorySectionStyles.button}
+          className="dsh-mem-btn-text"
           disabled={busy || workspaceBusy || sessionBusy || modelBusy || (tab === 'workspaces' && workspaceDirty)}
           onClick={() => { void refreshVisible() }}
         >
           {t('refresh')}
-        </MemoryButton>
+        </button>
       </header>
 
-      <div style={memorySectionStyles.status}>
-        <span><strong>{t('status')}</strong> {status === undefined ? t('loading') : t('enabled')}</span>
-        <span><strong>{t('global')}</strong> {t('bytes', { count: status?.globalBytes ?? 0 })}</span>
-        <span><strong>{t('workspaces')}</strong> {status?.workspaceCount ?? 0}</span>
-        <span style={memorySectionStyles.path}><strong>{t('root')}</strong> {status?.root ?? '—'}</span>
-      </div>
-
-      <nav style={memorySectionStyles.tabs} aria-label={t('sections')}>
-        {(['global', 'workspaces', 'sessions', 'settings'] as const).map(id => (
-          <MemoryButton
+      <nav className="dsh-mem-tabs" aria-label={t('sections')}>
+        {(['workspaces', 'sessions', 'global', 'settings'] as const).map(id => (
+          <button
             key={id}
             type="button"
-            variant="tab"
-            style={{ ...memorySectionStyles.tab, ...(tab === id ? memorySectionStyles.activeTab : {}) }}
+            className="dsh-mem-tab"
+            data-active={String(tab === id)}
             onClick={() => { changeTab(id) }}
           >
             {t(`${id}Tab`)}
-          </MemoryButton>
+          </button>
         ))}
       </nav>
 
       {error === undefined ? null : (
-        <p role="alert" style={memorySectionStyles.error}>
+        <p role="alert" className="dsh-mem-alert">
           {error.kind === 'global-conflict'
             ? t('conflict')
             : error.kind === 'workspace-conflict'
               ? t('workspaceConflict')
               : error.kind === 'settings-conflict'
                 ? t('settingsConflict')
-              : error.value}
+                : error.value}
         </p>
       )}
 
-      {tab === 'global' ? (
-        <div style={memorySectionStyles.panel}>
-          <p style={memorySectionStyles.subtitle}>{t('globalHelp')}</p>
-          <label htmlFor="dsh-memory-global"><strong>GLOBAL.md</strong></label>
-          <textarea
-            id="dsh-memory-global"
-            style={memorySectionStyles.editor}
-            spellCheck={false}
-            value={draft}
-            onChange={event => { setDraft(event.target.value) }}
-          />
-          <div style={memorySectionStyles.actions}>
-            <MemoryButton variant="primary" type="button" style={memorySectionStyles.primaryButton} disabled={busy || global === undefined} onClick={() => { void save() }}>
-              {t('saveGlobal')}
-            </MemoryButton>
-          </div>
-        </div>
-      ) : tab === 'workspaces' ? (
-        <div style={memorySectionStyles.panel}>
-          <p style={memorySectionStyles.subtitle}>{t('workspaceHelp')}</p>
-          <div style={memorySectionStyles.workspaceLayout}>
-          <aside style={memorySectionStyles.workspaceList} aria-label={t('workspaceList')}>
-            <strong>{t('workspaceList')}</strong>
-            {workspaceBusy && workspaces.length === 0 ? <p>{t('loading')}</p> : null}
-            {!workspaceBusy && workspaces.length === 0 ? <p style={memorySectionStyles.muted}>{t('workspaceEmpty')}</p> : null}
-            {workspaces.map(entry => (
-              <MemoryButton
-                key={entry.workspaceId}
-                type="button"
-                variant="workspace"
-                style={{
-                  ...memorySectionStyles.workspaceButton,
-                  ...(selectedWorkspaceId === entry.workspaceId ? memorySectionStyles.activeWorkspaceButton : {}),
-                }}
-                disabled={workspaceBusy || workspaceDirty}
-                onClick={() => { void readWorkspace(entry.workspaceId) }}
-              >
-                <span>{entry.displayName}</span>
-                <small style={memorySectionStyles.muted}>{t('recordCount', { count: entry.recordCount })}</small>
-              </MemoryButton>
-            ))}
-          </aside>
+      {tab === 'workspaces' ? (
+        <div className="dsh-mem-section">
+          {workspaces.length > 0 ? (
+            <div className="dsh-mem-pills" role="tablist" aria-label={t('workspaceList')}>
+              {workspaces.map(entry => (
+                <button
+                  key={entry.workspaceId}
+                  type="button"
+                  role="tab"
+                  aria-selected={entry.workspaceId === selectedWorkspaceId}
+                  className="dsh-mem-pill"
+                  data-active={String(entry.workspaceId === selectedWorkspaceId)}
+                  disabled={workspaceBusy || workspaceDirty}
+                  onClick={() => {
+                    if (entry.workspaceId === selectedWorkspaceId) return
+                    void readWorkspace(entry.workspaceId)
+                  }}
+                >
+                  <span className="dsh-mem-pill-name">{entry.displayName}</span>
+                  <span className="dsh-mem-pill-count">{entry.recordCount}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
 
-          <div style={memorySectionStyles.workspaceDetail}>
-            {workspace === undefined ? null : (
-              <>
-                <header style={memorySectionStyles.workspaceHeading}>
-                  <h3 style={memorySectionStyles.workspaceTitle}>{workspace.displayName}</h3>
-                  <span style={memorySectionStyles.muted}>{t('recordCount', { count: workspaceDrafts.length })}</span>
-                </header>
-                <section style={memorySectionStyles.collapsibleSection}>
+          {workspaceDirty && draftIssue !== undefined ? (
+            <p role="alert" className="dsh-mem-warn">
+              {draftIssue === 'name'
+                ? t('workspaceInvalidName')
+                : draftIssue === 'duplicate-name'
+                  ? t('workspaceDuplicateName')
+                  : draftIssue === 'description'
+                    ? t('workspaceInvalidDescription')
+                    : t('workspaceInvalidContent')}
+            </p>
+          ) : null}
+
+          {workspaceBusy && workspace === undefined ? (
+            <div className="dsh-mem-box">
+              <div className="dsh-mem-empty">{t('loading')}</div>
+            </div>
+          ) : workspace === undefined ? (
+            <div className="dsh-mem-box">
+              <div className="dsh-mem-empty">{t('workspaceEmpty')}</div>
+            </div>
+          ) : (
+            <>
+              <div className="dsh-mem-box">
+                <div className="dsh-mem-row dsh-mem-toolbar">
+                  <div className="dsh-mem-toolbar-left">
+                    <button
+                      type="button"
+                      className="dsh-mem-btn-text"
+                      data-active={String(indexExpanded)}
+                      aria-expanded={indexExpanded}
+                      onClick={() => { setIndexExpanded(current => !current) }}
+                    >
+                      {indexExpanded ? t('hideIndex') : t('viewIndex')}
+                    </button>
+                    {workspaceDrafts.length > 0 ? (
+                      <button
+                        type="button"
+                        className="dsh-mem-btn-text"
+                        disabled={workspaceBusy}
+                        onClick={toggleAllWorkspaceRecords}
+                      >
+                        {allRecordsExpanded ? t('collapseAll') : t('expandAll')}
+                      </button>
+                    ) : null}
+                  </div>
                   <button
                     type="button"
-                    aria-expanded={indexExpanded}
-                    style={memorySectionStyles.collapseToggle}
-                    onClick={() => { setIndexExpanded(current => !current) }}
+                    className="dsh-mem-btn"
+                    disabled={workspaceBusy}
+                    onClick={addWorkspaceRecord}
                   >
-                    <span aria-hidden="true" style={memorySectionStyles.collapseChevron}>{indexExpanded ? '▾' : '▸'}</span>
-                    <strong style={memorySectionStyles.collapseTitle}>{t('workspaceIndex')}</strong>
+                    {t('addRecord')}
                   </button>
-                  {indexExpanded ? <pre style={memorySectionStyles.workspaceIndex}>{workspace.index}</pre> : null}
-                </section>
-                <section>
-                  <header style={memorySectionStyles.recordSectionHeading}>
-                    <h4 style={memorySectionStyles.recordSectionTitle}>{t('workspaceRecords')}</h4>
-                    <div style={memorySectionStyles.actions}>
-                      {workspaceDrafts.length > 0 ? (
-                        <MemoryButton
-                          type="button"
-                          style={memorySectionStyles.button}
-                          disabled={workspaceBusy}
-                          onClick={toggleAllWorkspaceRecords}
-                        >
-                          {areAllDraftsExpanded(workspaceDrafts, expandedDraftIds) ? t('collapseAll') : t('expandAll')}
-                        </MemoryButton>
-                      ) : null}
-                      <MemoryButton type="button" style={memorySectionStyles.button} disabled={workspaceBusy} onClick={addWorkspaceRecord}>
-                        {t('addRecord')}
-                      </MemoryButton>
-                    </div>
-                  </header>
-                  {draftIssue === undefined ? null : (
-                    <p role="alert" style={memorySectionStyles.validation}>
-                      {t(draftIssue === 'name'
-                        ? 'workspaceInvalidName'
-                        : draftIssue === 'duplicate-name'
-                          ? 'workspaceDuplicateName'
-                          : draftIssue === 'description'
-                            ? 'workspaceInvalidDescription'
-                            : 'workspaceInvalidContent')}
-                    </p>
-                  )}
-                  {workspaceDrafts.length === 0 ? <p style={memorySectionStyles.muted}>{t('workspaceNoRecords')}</p> : null}
-                  <div style={memorySectionStyles.recordList}>
-                    {workspaceDrafts.map((record) => {
-                      const isExpanded = expandedDraftIds.has(record.draftId)
-                      return (
-                      <article key={record.draftId} style={isExpanded ? memorySectionStyles.recordCard : memorySectionStyles.recordCardCollapsed}>
-                        <header style={memorySectionStyles.recordHeading}>
+                </div>
+
+                {indexExpanded ? (
+                  <div className="dsh-mem-row dsh-mem-index-drawer">
+                    <div className="dsh-mem-index-heading">{t('workspaceIndex')} (MEMORY.md)</div>
+                    {workspace.index.trim() === '' ? '—' : workspace.index}
+                  </div>
+                ) : null}
+
+                {workspaceDrafts.length === 0 ? (
+                  <div className="dsh-mem-empty">{t('workspaceNoRecords')}</div>
+                ) : (
+                  workspaceDrafts.map(record => {
+                    const isExpanded = expandedDraftIds.has(record.draftId)
+                    return (
+                      <div key={record.draftId} className="dsh-mem-row">
+                        <div className="dsh-mem-record-head">
                           <button
                             type="button"
+                            className="dsh-mem-record-toggle"
                             aria-expanded={isExpanded}
-                            style={memorySectionStyles.recordToggle}
                             onClick={() => { setExpandedDraftIds(current => toggleExpandedDraftId(current, record.draftId)) }}
                           >
-                            <span aria-hidden="true" style={memorySectionStyles.collapseChevron}>{isExpanded ? '▾' : '▸'}</span>
-                            <div style={memorySectionStyles.recordSummary}>
-                              <div style={memorySectionStyles.sessionTitleRow}>
-                                <strong style={memorySectionStyles.sessionTitle}>{record.name || t('newRecord')}</strong>
-                                <span style={memorySectionStyles.recordTypeBadge}>{record.type}</span>
-                              </div>
-                              {!isExpanded && record.description.trim() !== '' ? (
-                                <span style={memorySectionStyles.recordSummaryDescription}>{record.description}</span>
-                              ) : null}
-                            </div>
+                            <span className="dsh-mem-record-name">{record.name || t('newRecord')}</span>
+                            {!isExpanded && record.description.trim() !== '' ? (
+                              <span className="dsh-mem-record-desc">{record.description}</span>
+                            ) : null}
                           </button>
-                          {isExpanded ? (
-                            <MemoryButton
+                          <div className="dsh-mem-record-right">
+                            <span className="dsh-mem-tag">{record.type}</span>
+                            {isExpanded ? (
+                              <button
+                                type="button"
+                                className="dsh-mem-btn-danger"
+                                disabled={workspaceBusy}
+                                onClick={() => {
+                                  setWorkspaceDrafts(current => current.filter(item => item.draftId !== record.draftId))
+                                  setExpandedDraftIds(current => {
+                                    const next = new Set(current)
+                                    next.delete(record.draftId)
+                                    return next
+                                  })
+                                }}
+                              >
+                                {t('deleteRecord')}
+                              </button>
+                            ) : null}
+                            <button
                               type="button"
-                              variant="danger"
-                              style={memorySectionStyles.dangerButton}
-                              disabled={workspaceBusy}
-                              onClick={() => {
-                                setWorkspaceDrafts(current => current.filter(candidate => candidate.draftId !== record.draftId))
-                                setExpandedDraftIds(current => {
-                                  if (!current.has(record.draftId)) return current
-                                  const next = new Set(current)
-                                  next.delete(record.draftId)
-                                  return next
-                                })
-                              }}
+                              className="dsh-mem-chevron-btn"
+                              data-expanded={String(isExpanded)}
+                              aria-expanded={isExpanded}
+                              aria-label={record.name || t('newRecord')}
+                              onClick={() => { setExpandedDraftIds(current => toggleExpandedDraftId(current, record.draftId)) }}
                             >
-                              {t('deleteRecord')}
-                            </MemoryButton>
-                          ) : null}
-                        </header>
+                              <ChevronIcon />
+                            </button>
+                          </div>
+                        </div>
+
                         {isExpanded ? (
-                          <>
-                            <div style={memorySectionStyles.recordFields}>
-                              <label style={memorySectionStyles.field}>
-                                <span>{t('recordName')}</span>
+                          <div className="dsh-mem-record-body">
+                            <div className="dsh-mem-field-grid">
+                              <label className="dsh-mem-field">
+                                <span className="dsh-mem-field-label">{t('recordName')}</span>
                                 <input
-                                  style={memorySectionStyles.input}
-                                  value={record.name}
+                                  className="dsh-mem-input dsh-mem-input-mono"
                                   disabled={workspaceBusy}
+                                  value={record.name}
                                   onChange={event => { updateWorkspaceDraft(record.draftId, { name: event.target.value }) }}
                                 />
                               </label>
-                              <label style={memorySectionStyles.field}>
-                                <span>{t('recordType')}</span>
+                              <label className="dsh-mem-field">
+                                <span className="dsh-mem-field-label">{t('recordType')}</span>
                                 <select
-                                  style={memorySectionStyles.input}
-                                  value={record.type}
+                                  className="dsh-mem-input"
                                   disabled={workspaceBusy}
-                                  onChange={event => { updateWorkspaceDraft(record.draftId, { type: event.target.value as WorkspaceRecordView['type'] }) }}
+                                  value={record.type}
+                                  onChange={event => {
+                                    updateWorkspaceDraft(record.draftId, { type: event.target.value as WorkspaceDraftRecord['type'] })
+                                  }}
                                 >
-                                  <option value="feedback">feedback</option>
                                   <option value="project">project</option>
+                                  <option value="feedback">feedback</option>
                                   <option value="reference">reference</option>
                                 </select>
                               </label>
                             </div>
-                            <label style={memorySectionStyles.field}>
-                              <span>{t('recordDescription')}</span>
+                            <label className="dsh-mem-field">
+                              <span className="dsh-mem-field-label">{t('recordDescription')}</span>
                               <input
-                                style={memorySectionStyles.input}
-                                value={record.description}
+                                className="dsh-mem-input"
                                 disabled={workspaceBusy}
+                                value={record.description}
                                 onChange={event => { updateWorkspaceDraft(record.draftId, { description: event.target.value }) }}
                               />
                             </label>
-                            <label style={memorySectionStyles.field}>
-                              <span>{t('recordContent')}</span>
+                            <label className="dsh-mem-field">
+                              <span className="dsh-mem-field-label">{t('recordContent')}</span>
                               <textarea
-                                style={memorySectionStyles.recordEditor}
-                                value={record.content}
-                                disabled={workspaceBusy}
+                                className="dsh-mem-textarea"
                                 spellCheck={false}
+                                disabled={workspaceBusy}
+                                value={record.content}
                                 onChange={event => { updateWorkspaceDraft(record.draftId, { content: event.target.value }) }}
                               />
                             </label>
-                          </>
+                          </div>
                         ) : null}
-                      </article>
-                      )
-                    })}
-                  </div>
-                  <div style={{ ...memorySectionStyles.actions, ...memorySectionStyles.workspaceActions }}>
-                    <MemoryButton type="button" style={memorySectionStyles.button} disabled={workspaceBusy || !workspaceDirty} onClick={discardWorkspaceChanges}>
-                      {t('discardChanges')}
-                    </MemoryButton>
-                    <MemoryButton
+                      </div>
+                    )
+                  })
+                )}
+              </div>
+
+              <div className="dsh-mem-footer">
+                <SaveStatusBadge dirty={workspaceDirty} t={t} />
+                <div className="dsh-mem-footer-actions">
+                  {workspaceDirty ? (
+                    <button
                       type="button"
-                      variant="primary"
-                      style={memorySectionStyles.primaryButton}
-                      disabled={workspaceBusy || !workspaceDirty || draftIssue !== undefined}
-                      onClick={() => { void saveWorkspace() }}
+                      className="dsh-mem-btn-text"
+                      disabled={workspaceBusy}
+                      onClick={discardWorkspaceChanges}
                     >
-                      {t('saveWorkspace')}
-                    </MemoryButton>
-                  </div>
-                </section>
-              </>
-            )}
-          </div>
-          </div>
+                      {t('discardChanges')}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="dsh-mem-btn-accent"
+                    disabled={workspaceBusy || !workspaceDirty || draftIssue !== undefined}
+                    onClick={() => { void saveWorkspace() }}
+                  >
+                    {t('saveWorkspace')}
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
         </div>
       ) : tab === 'sessions' ? (
-        <div style={memorySectionStyles.sessionPanel}>
-          <header style={memorySectionStyles.workspaceHeading}>
-            <div>
-              <h3 style={memorySectionStyles.workspaceTitle}>{t('sessionCandidates')}</h3>
-              <p style={memorySectionStyles.subtitle}>{t('sessionCandidateHelp')}</p>
-            </div>
-            <div style={memorySectionStyles.actions}>
-              <span style={memorySectionStyles.muted}>{t('sessionCount', { count: sessions?.sessions.length ?? 0 })}</span>
-              {queueState.queuedSessionIds.length > 0 ? (
-                <MemoryButton
-                  type="button"
-                  style={memorySectionStyles.button}
-                  onClick={() => { queue.clearQueued() }}
-                >
-                  {t('sessionQueueClear', { count: queueState.queuedSessionIds.length })}
-                </MemoryButton>
-              ) : null}
-            </div>
-          </header>
-          {sessionBusy && sessions === undefined ? <p>{t('loading')}</p> : null}
-          {sessions?.available === false ? <p style={memorySectionStyles.validation}>{t('sessionUnavailable')}</p> : null}
-          {sessions?.available === true && sessions.sessions.length === 0
-            ? <p style={memorySectionStyles.muted}>{t('sessionEmpty')}</p>
-            : null}
-          <div style={memorySectionStyles.workspaceLayout}>
-            <aside style={memorySectionStyles.workspaceList} aria-label={t('sessionWorkspaceList')}>
-              <strong>{t('sessionWorkspaceList')}</strong>
+        <div className="dsh-mem-section">
+          {sessionWorkspaceGroups.length > 0 ? (
+            <div className="dsh-mem-pills" role="tablist" aria-label={t('sessionWorkspaceList')}>
               {sessionWorkspaceGroups.map(group => (
-                <MemoryButton
+                <button
                   key={group.key}
                   type="button"
-                  variant="workspace"
-                  style={{
-                    ...memorySectionStyles.workspaceButton,
-                    ...(selectedSessionWorkspace?.key === group.key ? memorySectionStyles.activeWorkspaceButton : {}),
-                  }}
-                  disabled={sessionBusy}
+                  role="tab"
+                  aria-selected={group.key === selectedSessionWorkspace?.key}
+                  className="dsh-mem-pill"
+                  data-active={String(group.key === selectedSessionWorkspace?.key)}
                   onClick={() => { setSelectedSessionWorkspaceKey(group.key) }}
                 >
-                  <span>{group.workspaceName ?? t('sessionWorkspaceUnassigned')}</span>
-                  <small style={memorySectionStyles.muted}>{t('sessionCount', { count: group.sessions.length })}</small>
-                </MemoryButton>
+                  <span className="dsh-mem-pill-name">{group.workspaceName ?? t('sessionWorkspaceUnassigned')}</span>
+                  <span className="dsh-mem-pill-count">{group.sessions.length}</span>
+                </button>
               ))}
-            </aside>
-            <div style={memorySectionStyles.workspaceDetail}>
-              {selectedSessionWorkspace === undefined ? null : (
-                <>
-                  <header style={memorySectionStyles.workspaceHeading}>
-                    <h3 style={memorySectionStyles.workspaceTitle}>
-                      {selectedSessionWorkspace.workspaceName ?? t('sessionWorkspaceUnassigned')}
-                    </h3>
-                    <span style={memorySectionStyles.muted}>
-                      {t('sessionCount', { count: selectedSessionWorkspace.sessions.length })}
-                    </span>
-                  </header>
-                  <div style={memorySectionStyles.sessionList}>
-                    {selectedSessionWorkspace.sessions.map((session) => {
-                      const isConsolidating = queueState.activeSessionId === session.sessionId
-                      const queuePosition = queueState.queuedSessionIds.indexOf(session.sessionId) + 1
-                      const isSkipBusy = pendingSkipSessionId === session.sessionId
-                      const cardResult = queueState.results[session.sessionId]
-                      const cardError = queueState.errors[session.sessionId]
-                      return (
-                      <article key={session.sessionId} style={memorySectionStyles.sessionCard}>
-                        <header style={memorySectionStyles.recordHeading}>
-                          <div style={memorySectionStyles.sessionIdentity}>
-                            <div style={memorySectionStyles.sessionTitleRow}>
-                              <strong style={memorySectionStyles.sessionTitle}>{session.title ?? t('sessionUntitled')}</strong>
-                              {session.forked === true
-                                ? <span style={memorySectionStyles.forkedBadge}>{t('sessionForked')}</span>
-                                : null}
-                            </div>
-                            <small style={{ ...memorySectionStyles.sessionId, ...memorySectionStyles.muted }}>{session.sessionId}</small>
-                          </div>
-                          <span style={sessionIsConsolidated(session)
-                            ? memorySectionStyles.consolidatedBadge
-                            : sessionIsSkipped(session)
-                              ? memorySectionStyles.ineligibleBadge
-                              : session.eligible
-                                ? memorySectionStyles.eligibleBadge
-                                : memorySectionStyles.ineligibleBadge}>
-                            {sessionIsInChatConsolidated(session)
-                              ? t('sessionInChatConsolidated')
-                              : sessionIsConsolidated(session)
-                                ? t('sessionConsolidated')
-                                : sessionIsSkipped(session)
-                                  ? t('sessionSkipped')
-                                  : session.eligible
-                                    ? t('sessionEligible')
-                                    : t(sessionReasonKey(session.reason))}
-                          </span>
-                        </header>
-                        <div style={memorySectionStyles.sessionMeta}>
-                          <span>{t('sessionCreatedAt', { value: formatSessionCreatedAt(session.createdAt) })}</span>
-                          <span>{session.latestReceipt === null
-                            ? t('sessionNoReceipt')
-                            : t(session.latestReceipt.current ? 'sessionReceiptCurrent' : 'sessionReceiptOlder', {
-                              state: t(sessionReceiptStateKey(session.latestReceipt.state)),
-                            })}</span>
-                        </div>
-                        {cardResult !== undefined
-                          ? <>
-                              <p style={memorySectionStyles.sessionResult}>{cardResult.recovered
-                                ? t('sessionConsolidationRecovered', {
-                                  state: t(sessionReceiptStateKey(cardResult.status)),
-                                })
-                                : cardResult.status === 'committed'
-                                  ? t('sessionConsolidationCommitted', { count: cardResult.changeCount })
-                                  : cardResult.status === 'no-change'
-                                    ? t('sessionConsolidationNoChange')
-                                    : t('sessionConsolidationResult', {
-                                      state: t(sessionReceiptStateKey(cardResult.status)),
-                                    })}</p>
-                              {cardResult.debugLoggingEnabled
-                                ? <code style={memorySectionStyles.debugPath}>{t('sessionDebugLog', {
-                                    path: cardResult.debugLogPath
-                                      ?? `${status?.root ?? '$DSH_HOME/memory'}/debug/${cardResult.reviewId}/attempt-${cardResult.attempt}.jsonl`,
-                                  })}</code>
-                                : null}
-                            </>
-                          : null}
-                        {cardError !== undefined ? <p role="alert" style={memorySectionStyles.error}>{cardError}</p> : null}
-                        {session.eligible && !sessionIsConsolidated(session) ? (
-                          <div style={memorySectionStyles.actions}>
-                            {sessionIsSkipped(session) ? (
-                              <MemoryButton
-                                type="button"
-                                style={memorySectionStyles.button}
-                                disabled={isSkipBusy}
-                                onClick={() => { void unskipSession(session.sessionId) }}
-                              >
-                                {isSkipBusy && skipActionKind === 'unskip'
-                                  ? t('sessionUnskipping')
-                                  : t('sessionUnskip')}
-                              </MemoryButton>
-                            ) : (
-                              <>
-                                <MemoryButton
-                                  type="button"
-                                  style={memorySectionStyles.button}
-                                  disabled={isConsolidating || queuePosition > 0 || isSkipBusy}
-                                  onClick={() => { void skipSession(session.sessionId) }}
-                                >
-                                  {isSkipBusy && skipActionKind === 'skip'
-                                    ? t('sessionSkipping')
-                                    : t('sessionSkip')}
-                                </MemoryButton>
-                                {queuePosition > 0 ? (
-                                  <MemoryButton
-                                    type="button"
-                                    style={memorySectionStyles.button}
-                                    onClick={() => { cancelQueuedSession(session.sessionId) }}
-                                  >
-                                    {t('sessionQueuedCancel', { position: queuePosition })}
-                                  </MemoryButton>
-                                ) : (
-                                  <MemoryButton
-                                    type="button"
-                                    variant="primary"
-                                    style={memorySectionStyles.primaryButton}
-                                    disabled={isConsolidating || isSkipBusy}
-                                    onClick={() => { consolidateSession(session.sessionId) }}
-                                  >
-                                    {isConsolidating
-                                      ? t('sessionConsolidating')
-                                      : t('sessionConsolidate')}
-                                  </MemoryButton>
-                                )}
-                              </>
-                            )}
-                          </div>
-                        ) : null}
-                      </article>
-                      )
-                    })}
-                  </div>
-                </>
-              )}
             </div>
+          ) : null}
+
+          {sessionBusy && sessions === undefined ? (
+            <div className="dsh-mem-box">
+              <div className="dsh-mem-empty">{t('loading')}</div>
+            </div>
+          ) : sessions?.available === false ? (
+            <p className="dsh-mem-warn">{t('sessionUnavailable')}</p>
+          ) : selectedSessionWorkspace === undefined ? (
+            <div className="dsh-mem-box">
+              <div className="dsh-mem-empty">{t('sessionEmpty')}</div>
+            </div>
+          ) : (
+            <div className="dsh-mem-box">
+              <div className="dsh-mem-row dsh-mem-toolbar">
+                <span className="dsh-mem-setting-label">
+                  {t('sessionCandidates')}
+                  <span className="dsh-mem-setting-help" style={{ fontWeight: 400, marginLeft: 8 }}>
+                    {t('sessionCandidateHelp')}
+                  </span>
+                </span>
+                {queueState.queuedSessionIds.length > 0 ? (
+                  <button
+                    type="button"
+                    className="dsh-mem-btn-text"
+                    onClick={() => { queue.clearQueued() }}
+                  >
+                    {t('sessionQueueClear', { count: queueState.queuedSessionIds.length })}
+                  </button>
+                ) : null}
+              </div>
+
+              {selectedSessionWorkspace.sessions.map(session => {
+                const isConsolidating = queueState.activeSessionId === session.sessionId
+                const queueIndex = queueState.queuedSessionIds.indexOf(session.sessionId)
+                const queuePosition = queueIndex >= 0 ? queueIndex + 1 : 0
+                const isSkipBusy = pendingSkipSessionId === session.sessionId
+                const cardResult = queueState.results[session.sessionId]
+                const cardError = queueState.errors[session.sessionId]
+
+                const statusLabel = sessionIsInChatConsolidated(session)
+                  ? t('sessionInChatConsolidated')
+                  : sessionIsConsolidated(session)
+                    ? t('sessionConsolidated')
+                    : sessionIsSkipped(session)
+                      ? t('sessionSkipped')
+                      : session.eligible
+                        ? t('sessionEligible')
+                        : t(sessionReasonKey(session.reason!))
+                const statusTone = sessionIsConsolidated(session)
+                  ? 'success'
+                  : session.eligible && !sessionIsSkipped(session)
+                    ? 'accent'
+                    : 'neutral'
+
+                const receiptSummary = session.latestReceipt === null
+                  ? t('sessionNoReceipt')
+                  : session.latestReceipt.current
+                    ? t('sessionReceiptCurrent', { state: t(sessionReceiptStateKey(session.latestReceipt.state)) })
+                    : t('sessionReceiptOlder', { state: t(sessionReceiptStateKey(session.latestReceipt.state)) })
+
+                const liveResultText = cardResult === undefined
+                  ? undefined
+                  : cardResult.recovered
+                    ? t('sessionConsolidationRecovered', { state: t(sessionReceiptStateKey(cardResult.status)) })
+                    : cardResult.status === 'committed'
+                      ? t('sessionConsolidationCommitted', { count: cardResult.changeCount })
+                      : cardResult.status === 'no-change'
+                        ? t('sessionConsolidationNoChange')
+                        : t('sessionConsolidationResult', { state: t(sessionReceiptStateKey(cardResult.status)) })
+
+                return (
+                  <article key={session.sessionId} className="dsh-mem-row dsh-mem-session-row">
+                    <div className="dsh-mem-session-main">
+                      <div className="dsh-mem-session-title-row">
+                        <span className="dsh-mem-session-title" title={session.sessionId}>
+                          {session.title ?? t('sessionUntitled')}
+                        </span>
+                        {session.forked === true ? <span className="dsh-mem-tag">{t('sessionForked')}</span> : null}
+                        <span className="dsh-mem-tag" data-tone={statusTone}>{statusLabel}</span>
+                      </div>
+                      <div className="dsh-mem-session-meta">
+                        <span>{formatSessionCreatedAt(session.createdAt)}</span>
+                        <span>·</span>
+                        <span>{liveResultText ?? receiptSummary}</span>
+                        {cardResult?.debugLoggingEnabled ? (
+                          <span className="dsh-mem-mono">
+                            {t('sessionDebugLog', {
+                              path: cardResult.debugLogPath ?? (() => {
+                                const root = status?.root ?? '$DSH_HOME/memory'
+                                const sep = root.includes('\\') ? '\\' : '/'
+                                return `${root}${sep}debug${sep}${cardResult.reviewId}${sep}attempt-${cardResult.attempt}.jsonl`
+                              })(),
+                            })}
+                          </span>
+                        ) : null}
+                      </div>
+                      {cardError !== undefined ? <p role="alert" className="dsh-mem-alert">{cardError}</p> : null}
+                    </div>
+
+                    {session.eligible && !sessionIsConsolidated(session) ? (
+                      <div className="dsh-mem-session-actions">
+                        {sessionIsSkipped(session) ? (
+                          <button
+                            type="button"
+                            className="dsh-mem-btn"
+                            disabled={isSkipBusy}
+                            onClick={() => { void unskipSession(session.sessionId) }}
+                          >
+                            {isSkipBusy && skipActionKind === 'unskip' ? t('sessionUnskipping') : t('sessionUnskip')}
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="dsh-mem-btn-text"
+                              disabled={isConsolidating || queuePosition > 0 || isSkipBusy}
+                              onClick={() => { void skipSession(session.sessionId) }}
+                            >
+                              {isSkipBusy && skipActionKind === 'skip' ? t('sessionSkipping') : t('sessionSkip')}
+                            </button>
+                            {queuePosition > 0 ? (
+                              <button
+                                type="button"
+                                className="dsh-mem-btn"
+                                onClick={() => { cancelQueuedSession(session.sessionId) }}
+                              >
+                                {t('sessionQueuedCancel', { position: queuePosition })}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="dsh-mem-btn-accent"
+                                disabled={isConsolidating || isSkipBusy}
+                                onClick={() => { consolidateSession(session.sessionId) }}
+                              >
+                                {isConsolidating ? t('sessionConsolidating') : t('sessionConsolidate')}
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    ) : null}
+                  </article>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      ) : tab === 'global' ? (
+        <div className="dsh-mem-section">
+          <div className="dsh-mem-box">
+            <div className="dsh-mem-row dsh-mem-setting-row">
+              <div className="dsh-mem-setting-text">
+                <label htmlFor="dsh-memory-global" className="dsh-mem-setting-label">GLOBAL.md</label>
+                <span className="dsh-mem-setting-help">{t('globalHelp')}</span>
+              </div>
+            </div>
+            <textarea
+              id="dsh-memory-global"
+              className="dsh-mem-global-editor"
+              spellCheck={false}
+              disabled={busy}
+              value={draft}
+              onChange={event => { setDraft(event.target.value) }}
+            />
+          </div>
+          <div className="dsh-mem-footer">
+            <SaveStatusBadge dirty={globalDirty} t={t} />
+            <button
+              type="button"
+              className="dsh-mem-btn-accent"
+              disabled={busy || global === undefined || !globalDirty}
+              onClick={() => { void saveGlobal() }}
+            >
+              {t('saveGlobal')}
+            </button>
           </div>
         </div>
       ) : (
-        <div style={memorySectionStyles.modelPanel}>
-          <div>
-            <h3 style={memorySectionStyles.workspaceTitle}>{t('settingsTitle')}</h3>
-            <p style={memorySectionStyles.subtitle}>{t('settingsHelp')}</p>
-          </div>
-          <section style={memorySectionStyles.settingsGroup}>
-            <h3 style={memorySectionStyles.workspaceTitle}>{t('modelSettingsTitle')}</h3>
-            <p style={memorySectionStyles.subtitle}>{t('modelSettingsHelp')}</p>
-          </section>
-          {modelBusy && modelCatalog === undefined ? <p>{t('loading')}</p> : null}
-          {modelCatalog?.available === false ? <p style={memorySectionStyles.validation}>{t('modelCatalogUnavailable')}</p> : null}
-          {modelCatalog?.available === true && modelCatalog.providers.length === 0
-            ? <p style={memorySectionStyles.validation}>{t('modelCatalogEmpty')}</p>
-            : null}
+        <div className="dsh-mem-section">
+          {modelCatalog?.available === false ? <p className="dsh-mem-warn">{t('modelCatalogUnavailable')}</p> : null}
+          {modelCatalog?.available === true && modelCatalog.providers.length === 0 ? (
+            <p className="dsh-mem-warn">{t('modelCatalogEmpty')}</p>
+          ) : null}
           {modelCatalog?.failures.map(failure => (
-            <p key={failure.provider} style={memorySectionStyles.validation}>
+            <p key={failure.provider} className="dsh-mem-warn">
               {t('modelCatalogFailure', { provider: failure.provider, message: failure.message })}
             </p>
           ))}
-          <div style={memorySectionStyles.modelFields}>
-            <label style={memorySectionStyles.field}>
-              <span>{t('modelProvider')}</span>
+
+          {modelBusy && modelCatalog === undefined ? (
+            <div className="dsh-mem-box">
+              <div className="dsh-mem-empty">{t('loading')}</div>
+            </div>
+          ) : (
+          <div className="dsh-mem-box">
+            <div className="dsh-mem-row dsh-mem-setting-row">
+              <label htmlFor="dsh-memory-provider" className="dsh-mem-setting-label">{t('modelProvider')}</label>
               <select
-                style={memorySectionStyles.input}
+                id="dsh-memory-provider"
+                className="dsh-mem-select-borderless"
                 value={modelProvider}
                 disabled={modelBusy || modelCatalog?.available !== true}
                 onChange={(event) => {
@@ -1043,77 +1115,103 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                   setModelName(modelCatalog?.providers.find(entry => entry.id === provider)?.models[0]?.id ?? '')
                 }}
               >
-                {!modelCatalog?.providers.some(provider => provider.id === modelProvider)
-                  ? <option value={modelProvider}>{modelProvider || '—'}</option>
-                  : null}
+                {!modelCatalog?.providers.some(provider => provider.id === modelProvider) ? (
+                  <option value={modelProvider}>{modelProvider || '—'}</option>
+                ) : null}
                 {modelCatalog?.providers.map(provider => (
                   <option key={provider.id} value={provider.id}>{provider.name} ({provider.id})</option>
                 ))}
               </select>
-            </label>
-            <label style={memorySectionStyles.field}>
-              <span>{t('modelName')}</span>
+            </div>
+
+            <div className="dsh-mem-row dsh-mem-setting-row">
+              <label htmlFor="dsh-memory-model" className="dsh-mem-setting-label">{t('modelName')}</label>
               <select
-                style={memorySectionStyles.input}
+                id="dsh-memory-model"
+                className="dsh-mem-select-borderless"
                 value={modelName}
                 disabled={modelBusy || modelCatalog?.available !== true}
                 onChange={event => { setModelName(event.target.value) }}
               >
-                {!selectedModelProvider?.models.some(model => model.id === modelName)
-                  ? <option value={modelName}>{modelName || '—'}</option>
-                  : null}
+                {!selectedModelProvider?.models.some(model => model.id === modelName) ? (
+                  <option value={modelName}>{modelName || '—'}</option>
+                ) : null}
                 {selectedModelProvider?.models.map(model => (
                   <option key={model.id} value={model.id}>{model.name} ({model.id})</option>
                 ))}
               </select>
-            </label>
+            </div>
+
+            <div className="dsh-mem-row dsh-mem-setting-row">
+              <div className="dsh-mem-setting-text">
+                <span className="dsh-mem-setting-label">{t('debugEnabled')}</span>
+                <span className="dsh-mem-setting-help">{t('debugHelp')}</span>
+                {debugEnabled ? (
+                  <span className="dsh-mem-setting-help dsh-mem-mono">
+                    {t('debugLocation', {
+                      path: status === undefined
+                        ? '$DSH_HOME/memory/debug'
+                        : `${status.root}${status.root.includes('\\') ? '\\' : '/'}debug`,
+                    })}
+                  </span>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={debugEnabled}
+                aria-label={t('debugEnabled')}
+                className="dsh-mem-switch"
+                data-checked={String(debugEnabled)}
+                disabled={modelBusy || modelCatalog === undefined}
+                onClick={() => { setDebugEnabled(current => !current) }}
+              />
+            </div>
+
+            <div className="dsh-mem-row dsh-mem-setting-row">
+              <div className="dsh-mem-setting-text">
+                <span className="dsh-mem-setting-label">{t('persistWorkerSessionsEnabled')}</span>
+                <span className="dsh-mem-setting-help">{t('persistWorkerSessionsHelp')}</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={persistWorkerSessions}
+                aria-label={t('persistWorkerSessionsEnabled')}
+                className="dsh-mem-switch"
+                data-checked={String(persistWorkerSessions)}
+                disabled={modelBusy || modelCatalog === undefined}
+                onClick={() => { setPersistWorkerSessions(current => !current) }}
+              />
+            </div>
+
+            <div className="dsh-mem-row dsh-mem-setting-row">
+              <div className="dsh-mem-setting-text">
+                <span className="dsh-mem-setting-label">{t('root')}</span>
+                <span className="dsh-mem-setting-help dsh-mem-mono">{status?.root ?? '—'}</span>
+              </div>
+              <button
+                type="button"
+                className="dsh-mem-btn"
+                disabled={status?.root === undefined}
+                onClick={() => { void copyRootPath() }}
+              >
+                {copiedPath ? t('copiedPath') : t('copyPath')}
+              </button>
+            </div>
           </div>
-          <p style={memorySectionStyles.muted}>{t('modelCurrent', {
-            provider: modelCatalog?.selection.provider ?? '—',
-            model: modelCatalog?.selection.model ?? '—',
-          })}</p>
-          <section style={memorySectionStyles.settingsGroup}>
-            <label style={memorySectionStyles.toggleRow}>
-              <input
-                type="checkbox"
-                checked={debugEnabled}
-                disabled={modelBusy || modelCatalog === undefined}
-                onChange={event => { setDebugEnabled(event.target.checked) }}
-              />
-              <span>
-                <strong>{t('debugEnabled')}</strong>
-                <small style={memorySectionStyles.settingHelp}>{t('debugHelp')}</small>
-              </span>
-            </label>
-            {debugEnabled
-              ? <p style={memorySectionStyles.muted}>{t('debugLocation', {
-                  path: status === undefined
-                    ? '$DSH_HOME/memory/debug'
-                    : `${status.root}${status.root.includes('\\') ? '\\' : '/'}debug`,
-                })}</p>
-              : null}
-            <label style={memorySectionStyles.toggleRow}>
-              <input
-                type="checkbox"
-                checked={persistWorkerSessions}
-                disabled={modelBusy || modelCatalog === undefined}
-                onChange={event => { setPersistWorkerSessions(event.target.checked) }}
-              />
-              <span>
-                <strong>{t('persistWorkerSessionsEnabled')}</strong>
-                <small style={memorySectionStyles.settingHelp}>{t('persistWorkerSessionsHelp')}</small>
-              </span>
-            </label>
-          </section>
-          <div style={memorySectionStyles.actions}>
-            <MemoryButton
-              variant="primary"
-              style={memorySectionStyles.primaryButton}
+          )}
+
+          <div className="dsh-mem-footer">
+            <SaveStatusBadge dirty={settingsDirty} t={t} />
+            <button
+              type="button"
+              className="dsh-mem-btn-accent"
               disabled={modelBusy || !settingsDirty || modelProvider === '' || modelName === ''}
               onClick={() => { void saveSettings() }}
             >
               {t('saveSettings')}
-            </MemoryButton>
+            </button>
           </div>
         </div>
       )}
@@ -1121,94 +1219,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   )
 }
 
-export const memorySectionStyles: Record<string, React.CSSProperties> = {
-  page: { display: 'grid', gap: 16, padding: 24, color: 'inherit', boxSizing: 'border-box', width: '100%', maxWidth: '100%', minWidth: 0 },
-  header: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 16, alignItems: 'center', minWidth: 0 },
-  heading: { flex: '1 1 240px', minWidth: 0 },
-  title: { margin: 0, fontSize: 24 },
-  subtitle: { margin: '4px 0 0', opacity: 0.72 },
-  button: { padding: '8px 12px', borderRadius: 8, border: '1px solid currentColor', background: 'transparent', color: 'inherit', cursor: 'pointer', transition: 'background-color 140ms ease, transform 140ms ease, box-shadow 140ms ease, filter 140ms ease' },
-  primaryButton: { padding: '9px 14px', borderRadius: 8, border: 0, background: '#5b5bd6', color: '#fff', fontWeight: 600, cursor: 'pointer', transition: 'background-color 140ms ease, transform 140ms ease, box-shadow 140ms ease, filter 140ms ease' },
-  status: { display: 'flex', flexWrap: 'wrap', gap: '8px 20px', padding: 14, borderRadius: 10, background: 'rgba(127,127,127,0.12)', boxSizing: 'border-box', width: '100%', maxWidth: '100%', minWidth: 0 },
-  path: { flexBasis: '100%', minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' },
-  tabs: { display: 'flex', flexWrap: 'wrap', gap: 8, borderBottom: '1px solid rgba(127,127,127,0.3)', maxWidth: '100%', minWidth: 0 },
-  tab: { padding: '9px 12px', border: 0, borderBottom: '2px solid transparent', borderRadius: '8px 8px 0 0', background: 'transparent', color: 'inherit', opacity: 0.7, cursor: 'pointer', transition: 'background-color 140ms ease, transform 140ms ease, box-shadow 140ms ease, filter 140ms ease' },
-  activeTab: { borderBottom: '2px solid #5b5bd6', opacity: 1, fontWeight: 600 },
-  panel: { display: 'grid', gap: 10, width: '100%', maxWidth: '100%', minWidth: 0 },
-  editor: { display: 'block', minHeight: 320, width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box', resize: 'vertical', borderRadius: 10, padding: 14, border: '1px solid rgba(127,127,127,0.4)', background: 'rgba(127,127,127,0.06)', color: 'inherit', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', lineHeight: 1.5 },
-  actions: { display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 12, alignItems: 'center', minWidth: 0 },
-  workspaceActions: { marginTop: 16 },
-  error: { margin: 0, padding: 12, borderRadius: 8, background: 'rgba(200,40,40,0.15)', color: '#d44', overflowWrap: 'anywhere' },
-  sessionPanel: { display: 'grid', gap: 14, width: '100%', maxWidth: '100%', minWidth: 0 },
-  sessionList: { display: 'grid', gap: 10, minWidth: 0 },
-  sessionCard: { display: 'grid', gap: 10, padding: 14, minWidth: 0, border: '1px solid rgba(127,127,127,0.3)', borderRadius: 10 },
-  sessionIdentity: { display: 'grid', gap: 3, minWidth: 0 },
-  sessionTitleRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, minWidth: 0 },
-  sessionTitle: { minWidth: 0, overflowWrap: 'anywhere' },
-  forkedBadge: { width: 'fit-content', whiteSpace: 'nowrap', padding: '1px 6px', borderRadius: 999, border: '1px solid rgba(127,127,127,0.35)', background: 'rgba(127,127,127,0.1)', color: 'inherit', opacity: 0.82, lineHeight: 1.4, fontSize: 11, fontWeight: 500 },
-  sessionId: { minWidth: 0, overflowWrap: 'anywhere' },
-  sessionMeta: { display: 'flex', flexWrap: 'wrap', gap: '6px 18px', minWidth: 0, opacity: 0.72, fontSize: 13 },
-  eligibleBadge: { width: 'fit-content', alignSelf: 'flex-start', whiteSpace: 'nowrap', padding: '2px 6px', borderRadius: 999, background: 'rgba(91,91,214,0.14)', color: '#6868e8', lineHeight: 1.4, fontSize: 12, fontWeight: 600 },
-  consolidatedBadge: { width: 'fit-content', alignSelf: 'flex-start', whiteSpace: 'nowrap', padding: '2px 6px', borderRadius: 999, background: 'rgba(45,160,90,0.16)', color: '#2a9d58', lineHeight: 1.4, fontSize: 12, fontWeight: 600 },
-  ineligibleBadge: { width: 'fit-content', alignSelf: 'flex-start', whiteSpace: 'nowrap', padding: '2px 6px', borderRadius: 999, background: 'rgba(127,127,127,0.13)', color: 'inherit', opacity: 0.76, lineHeight: 1.4, fontSize: 12 },
-  sessionResult: { margin: 0, padding: 10, borderRadius: 8, background: 'rgba(45,160,90,0.12)', overflowWrap: 'anywhere' },
-  debugPath: { minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' },
-  modelPanel: { display: 'grid', gap: 16, width: '100%', maxWidth: 720, minWidth: 0 },
-  modelFields: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(240px, 100%), 1fr))', gap: 12, minWidth: 0 },
-  settingsGroup: { display: 'grid', gap: 8, paddingTop: 4, minWidth: 0 },
-  toggleRow: { display: 'flex', gap: 10, alignItems: 'flex-start', padding: 12, border: '1px solid rgba(127,127,127,0.3)', borderRadius: 10, cursor: 'pointer' },
-  settingHelp: { display: 'block', marginTop: 4, opacity: 0.68, lineHeight: 1.45 },
-  workspaceLayout: { display: 'flex', flexWrap: 'wrap', gap: 16, width: '100%', maxWidth: '100%', minWidth: 0, alignItems: 'flex-start' },
-  workspaceList: { display: 'grid', gap: 8, flex: '1 1 180px', maxWidth: '100%', minWidth: 0 },
-  workspaceButton: { display: 'grid', gap: 4, width: '100%', minWidth: 0, padding: 12, textAlign: 'left', border: '1px solid rgba(127,127,127,0.3)', borderRadius: 8, background: 'transparent', color: 'inherit', cursor: 'pointer', transition: 'background-color 140ms ease, transform 140ms ease, box-shadow 140ms ease, filter 140ms ease' },
-  activeWorkspaceButton: { background: 'rgba(91,91,214,0.16)', border: '1px solid #5b5bd6' },
-  workspaceDetail: { display: 'grid', gap: 16, flex: '3 1 360px', maxWidth: '100%', minWidth: 0 },
-  workspaceHeading: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline', gap: 8, minWidth: 0 },
-  workspaceTitle: { margin: 0, overflowWrap: 'anywhere' },
-  workspaceIndex: { margin: 0, padding: 12, maxWidth: '100%', minWidth: 0, overflowX: 'auto', boxSizing: 'border-box', borderRadius: 8, background: 'rgba(127,127,127,0.08)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
-  collapsibleSection: { display: 'grid', gap: 8, minWidth: 0 },
-  collapseToggle: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', padding: '8px 10px', border: '1px solid rgba(127,127,127,0.28)', borderRadius: 8, background: 'rgba(127,127,127,0.06)', color: 'inherit', cursor: 'pointer', textAlign: 'left' },
-  collapseChevron: { flex: '0 0 auto', width: 14, textAlign: 'center', opacity: 0.72, fontSize: 13 },
-  collapseTitle: { fontSize: 14, fontWeight: 600 },
-  recordList: { display: 'grid', gap: 10, minWidth: 0 },
-  recordSectionHeading: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12 },
-  recordSectionTitle: { margin: 0 },
-  recordCard: { display: 'grid', gap: 12, padding: 14, minWidth: 0, border: '1px solid rgba(127,127,127,0.3)', borderRadius: 10 },
-  recordCardCollapsed: { display: 'grid', gap: 0, padding: '10px 14px', minWidth: 0, border: '1px solid rgba(127,127,127,0.28)', borderRadius: 10 },
-  recordHeading: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, minWidth: 0 },
-  recordToggle: { display: 'flex', alignItems: 'flex-start', gap: 8, flex: '1 1 220px', minWidth: 0, padding: 0, border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left' },
-  recordSummary: { display: 'grid', gap: 3, flex: '1 1 auto', minWidth: 0 },
-  recordTypeBadge: { width: 'fit-content', whiteSpace: 'nowrap', padding: '1px 6px', borderRadius: 999, background: 'rgba(127,127,127,0.14)', color: 'inherit', opacity: 0.8, lineHeight: 1.4, fontSize: 11, fontWeight: 500 },
-  recordSummaryDescription: { display: 'block', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: 0.72, fontSize: 13 },
-  recordFields: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))', gap: 12, minWidth: 0 },
-  field: { display: 'grid', gap: 6, minWidth: 0 },
-  input: { width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box', padding: '8px 10px', border: '1px solid rgba(127,127,127,0.4)', borderRadius: 8, background: 'rgba(127,127,127,0.06)', color: 'inherit' },
-  recordEditor: { display: 'block', minHeight: 150, width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box', resize: 'vertical', padding: 10, border: '1px solid rgba(127,127,127,0.4)', borderRadius: 8, background: 'rgba(127,127,127,0.06)', color: 'inherit', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', lineHeight: 1.5 },
-  dangerButton: { padding: '6px 10px', borderRadius: 8, border: '1px solid #c44', background: 'transparent', color: '#c44', cursor: 'pointer', transition: 'background-color 140ms ease, transform 140ms ease, box-shadow 140ms ease, filter 140ms ease' },
-  validation: { margin: '0 0 12px', padding: 10, borderRadius: 8, background: 'rgba(200,140,40,0.15)', color: 'inherit' },
-  muted: { opacity: 0.68 },
-}
-
-export const memoryButtonHoverStyles: Record<MemoryButtonVariant, React.CSSProperties> = {
-  default: { background: 'rgba(127,127,127,0.13)', transform: 'translateY(-1px)', boxShadow: '0 3px 10px rgba(0,0,0,0.12)' },
-  primary: { filter: 'brightness(1.1)', transform: 'translateY(-1px)', boxShadow: '0 4px 12px rgba(91,91,214,0.3)' },
-  danger: { background: 'rgba(204,68,68,0.12)', transform: 'translateY(-1px)', boxShadow: '0 3px 10px rgba(204,68,68,0.14)' },
-  tab: { background: 'rgba(127,127,127,0.1)' },
-  workspace: { background: 'rgba(91,91,214,0.1)', transform: 'translateY(-1px)', boxShadow: '0 3px 10px rgba(0,0,0,0.1)' },
-}
-
-export const memoryButtonPressedStyle: React.CSSProperties = {
-  transform: 'translateY(0) scale(0.98)',
-  boxShadow: 'none',
-}
-
-export const memoryButtonDisabledStyle: React.CSSProperties = {
-  cursor: 'not-allowed',
-  opacity: 0.48,
-  filter: 'none',
-  transform: 'none',
-  boxShadow: 'none',
-}
+export { memorySectionCss }
 
 function sessionReasonKey(reason: SessionIneligibleReason): MemoryLocaleKey {
   switch (reason) {

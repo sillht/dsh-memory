@@ -49,7 +49,8 @@ Agent step                         Web Browser
 | `src/consolidation-receipt.ts` | M3 receipt 与事务核心；review lock、durable intent、Workspace CAS、crash-window 收敛，以及损坏 receipt 文件隔离 |
 | `src/consolidation-replay.ts` | 从持久化 worker Session 的逻辑事件重建并重新校验 proposal plan（兼容 DSH v4 与旧版 plugin source 格式） |
 | `src/consolidation-runner.ts` | M3 手动整理编排；串联 prepare、多轮 worker、`MALFORMED_RESPONSE` 自动重试 1 次、失败 receipt、replay/无痕恢复、skip/unskip 与 commit |
-| `src/client/MemorySection.tsx` | 响应式全局记忆、工作区记忆（派生索引与单条记录默认折叠、按需展开编辑与全部展开/折叠）、会话整理（含分叉标签）与设置界面；内部 revision 不直接展示 |
+| `src/client/MemorySection.tsx` | 响应式全局记忆、工作区记忆（横向胶囊切换、派生索引抽屉、单条记录默认折叠与右置 SVG 箭头）、会话整理（含分叉标签）与设置界面；内部 revision 不直接展示 |
+| `src/client/styles.ts` | 绑定 DSH 官方 `--dsw-alias-*` / `--dsw-radius-*` 主题变量的局部样式表注入，自动随 Everforest / 浅色 / 深色主题联动 |
 | `src/client/locales.ts` | Memory 设置页完整的 `zh` / `en` 文案字典 |
 | `cordis.patch.yml` | Bundle patch；插入 `dsh-memory` row，并为标准 Web Connection 补充 HTTP 路由注册依赖 |
 

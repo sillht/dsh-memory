@@ -4,12 +4,11 @@ import { ConsolidationQueue } from '../src/client/consolidation-queue.ts'
 import {
   areAllDraftsExpanded,
   buildWorkspaceChanges,
+  estimateTokens,
+  formatApproxTokens,
   formatSessionCreatedAt,
   groupSessionsByWorkspace,
-  memoryButtonDisabledStyle,
-  memoryButtonHoverStyles,
-  memoryButtonPressedStyle,
-  memorySectionStyles,
+  memorySectionCss,
   sessionIsConsolidated,
   toggleExpandedDraftId,
   workspaceDraftIssue,
@@ -112,64 +111,38 @@ describe('Session presentation', () => {
     })).toBe(false)
   })
 
-  it('keeps status badges compact and distinguishes actionable from completed', () => {
-    const eligible = memorySectionStyles.eligibleBadge
-    const consolidated = memorySectionStyles.consolidatedBadge
-    expect(eligible).toBeDefined()
-    expect(consolidated).toBeDefined()
-    expect(eligible).toMatchObject({
-      width: 'fit-content',
-      alignSelf: 'flex-start',
-      whiteSpace: 'nowrap',
-      padding: '2px 6px',
-    })
-    expect(consolidated).toMatchObject({
-      width: 'fit-content',
-      alignSelf: 'flex-start',
-      whiteSpace: 'nowrap',
-      padding: '2px 6px',
-    })
-    expect(eligible?.background).not.toBe(consolidated?.background)
-    expect(eligible?.color).not.toBe(consolidated?.color)
+  it('estimates approximate LLM token counts for CJK, Latin, and mixed text', () => {
+    expect(estimateTokens('')).toBe(0)
+    expect(estimateTokens('   \n\t  ')).toBe(0)
+    expect(estimateTokens('你好世界')).toBe(4)
+    expect(estimateTokens('hello world!')).toBe(3)
+    expect(estimateTokens('全局记忆 memory_update')).toBe(4 + Math.ceil(' memory_update'.length / 4))
+    expect(formatApproxTokens(0)).toBe('0')
+    expect(formatApproxTokens(520)).toBe('520')
+    expect(formatApproxTokens(1420)).toBe('1.4k')
   })
 })
 
-describe('Memory section responsive layout', () => {
-  it('keeps wide content inside the Settings section and allows controls to wrap', () => {
-    expect(memorySectionStyles.page).toMatchObject({
-      boxSizing: 'border-box',
-      width: '100%',
-      maxWidth: '100%',
-      minWidth: 0,
-    })
-    expect(memorySectionStyles.header).toMatchObject({ flexWrap: 'wrap', minWidth: 0 })
-    expect(memorySectionStyles.status).toMatchObject({ maxWidth: '100%', minWidth: 0 })
-    expect(memorySectionStyles.path).toMatchObject({ overflowWrap: 'anywhere', minWidth: 0 })
-    expect(memorySectionStyles.tabs).toMatchObject({ flexWrap: 'wrap', maxWidth: '100%', minWidth: 0 })
-    expect(memorySectionStyles.editor).toMatchObject({ width: '100%', maxWidth: '100%', minWidth: 0 })
-    expect(memorySectionStyles.actions).toMatchObject({ flexWrap: 'wrap', justifyContent: 'flex-end' })
-    expect(memorySectionStyles.workspaceActions).toMatchObject({ marginTop: 16 })
+describe('Memory section DSH theme tokens and responsive layout', () => {
+  it('binds DSH --dsw-alias-* theme variables instead of hardcoded palette colors', () => {
+    expect(memorySectionCss).toContain('--dsw-alias-label-primary')
+    expect(memorySectionCss).toContain('--dsw-alias-label-secondary')
+    expect(memorySectionCss).toContain('--dsw-alias-label-tertiary')
+    expect(memorySectionCss).toContain('--dsw-alias-settings-card-stroke')
+    expect(memorySectionCss).toContain('--dsw-alias-state-business-primary')
+    expect(memorySectionCss).toContain('--dsw-alias-interactive-bg-hover')
+    expect(memorySectionCss).toContain('box-sizing: border-box')
+    expect(memorySectionCss).toContain('.dsh-mem-chevron-btn[data-expanded="true"]')
+    expect(memorySectionCss).toContain('.dsh-mem-save-badge[data-dirty="true"]')
+    expect(memorySectionCss).toContain('.dsh-mem-switch[data-checked="true"]')
   })
-})
 
-describe('Memory section tab selection', () => {
-  it('uses the same border property for active and inactive tabs', () => {
-    expect(memorySectionStyles.tab).toMatchObject({ borderBottom: '2px solid transparent' })
-    expect(memorySectionStyles.activeTab).toMatchObject({ borderBottom: '2px solid #5b5bd6' })
-    expect(memorySectionStyles.activeTab).not.toHaveProperty('borderBottomColor')
-  })
-})
-
-describe('Memory button interaction feedback', () => {
-  it('defines hover, press, and disabled feedback for every button variant', () => {
-    expect(Object.keys(memoryButtonHoverStyles)).toEqual(['default', 'primary', 'danger', 'tab', 'workspace'])
-    expect(memoryButtonHoverStyles.default).toMatchObject({ transform: 'translateY(-1px)' })
-    expect(memoryButtonHoverStyles.primary).toHaveProperty('filter', 'brightness(1.1)')
-    expect(memoryButtonHoverStyles.danger).toHaveProperty('background')
-    expect(memoryButtonHoverStyles.tab).toHaveProperty('background')
-    expect(memoryButtonHoverStyles.workspace).toHaveProperty('boxShadow')
-    expect(memoryButtonPressedStyle).toMatchObject({ transform: 'translateY(0) scale(0.98)' })
-    expect(memoryButtonDisabledStyle).toMatchObject({ cursor: 'not-allowed', transform: 'none' })
+  it('uses updated Chinese copy for Global help, model fields, and memory directory', () => {
+    expect(zh.modelProvider).toBe('模型供应商')
+    expect(zh.modelName).toBe('模型ID')
+    expect(zh.root).toBe('记忆目录')
+    expect(zh.globalHelp).toContain('memory_update')
+    expect(zh.globalApproxTokens).toContain('tokens')
   })
 })
 
@@ -539,10 +512,7 @@ describe('Workspace memory collapsible cards', () => {
     expect(zh.collapseAll).toBe('全部折叠')
     expect(en.expandAll).toBe('Expand all')
     expect(en.collapseAll).toBe('Collapse all')
-    expect(memorySectionStyles.recordSummaryDescription).toMatchObject({
-      overflow: 'hidden',
-      textOverflow: 'ellipsis',
-      whiteSpace: 'nowrap',
-    })
+    expect(memorySectionCss).toContain('.dsh-mem-record-desc')
+    expect(memorySectionCss).toContain('text-overflow: ellipsis')
   })
 })

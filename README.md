@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://badgen.net/badge/version/1.3.2/blue" alt="version 1.3.2" />
+  <img src="https://badgen.net/badge/version/1.3.3/blue" alt="version 1.3.3" />
   <img src="https://badgen.net/badge/license/MIT/green" alt="MIT license" />
   <img src="https://badgen.net/badge/format/DSH%20bundle/8257D0" alt="DSH bundle" />
 </p>
@@ -24,7 +24,7 @@
 
 </div>
 
-> **Fork 说明**：本仓库基于 [`hr98w/dsh-memory`](https://github.com/hr98w/dsh-memory)（v0.1.5）二次开发维护，包名为 `@sillht/dsh-memory`（当前版本 **v1.3.2**，要求 DSH `>=0.3.0-rc.1 <0.4.0-0`）。相较上游重点新增了 **DSH 0.3.0 兼容与非顶层会话过滤（排除子 Agent/侧边会话、标记分叉会话）**、**工作区记忆默认折叠与按需展开编辑**、**Windows 默认路径与中文工作区名支持**、**点击排队串行整理**、**默认无痕整理（零临时会话/缓存残留）** 以及 **缺失会话与损坏文件容错加固**。完整改动记录请查看 [CHANGELOG.md](CHANGELOG.md)。
+> **Fork 说明**：本仓库基于 [`hr98w/dsh-memory`](https://github.com/hr98w/dsh-memory)（v0.1.5）二次开发维护，包名为 `@sillht/dsh-memory`（当前版本 **v1.3.3**，要求 DSH `>=0.3.0-rc.1 <0.4.0-0`）。相较上游重点新增了 **DSH 主题变量对齐的极简设置页 UI（自动随 Everforest / 浅色 / 深色主题联动）**、**DSH 0.3.0 兼容与非顶层会话过滤（排除子 Agent/侧边会话、标记分叉会话）**、**工作区记忆默认折叠与按需展开编辑**、**Windows 默认路径与中文工作区名支持**、**点击排队串行整理**、**默认无痕整理（零临时会话/缓存残留）** 以及 **缺失会话与损坏文件容错加固**。完整改动记录请查看 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 让记忆延续到下一次对话
 
@@ -108,10 +108,10 @@ Memory 会作为 DSH Settings 中的独立栏目出现：
 
 ```sh
 # DSH Desktop / 默认 profile
-dsh plugin add ./sillht-dsh-memory-1.3.2.tgz
+dsh plugin add ./sillht-dsh-memory-1.3.3.tgz
 
 # 如果使用 dsh web
-dsh plugin --profile web add ./sillht-dsh-memory-1.3.2.tgz
+dsh plugin --profile web add ./sillht-dsh-memory-1.3.3.tgz
 ```
 
 > 如果此前安装过旧版 `@hr98w/dsh-memory` 或旧版 `@sillht/dsh-memory`，请先移除旧版再安装新版。安装完成后请**完全重启** DSH Desktop 或 `dsh web`（仅刷新页面不会加载新的 Host 代码）。
@@ -182,7 +182,7 @@ pnpm run check
 
 ## 文档
 
-- [更新日志](CHANGELOG.md)：基于上游 v0.1.5 以来各版本（v1.0.0 ~ v1.3.2）的完整改动说明与学习参考；
+- [更新日志](CHANGELOG.md)：基于上游 v0.1.5 以来各版本（v1.0.0 ~ v1.3.3）的完整改动说明与学习参考；
 - [架构](docs/architecture.md)：已实现组件和 Host/Browser 请求流；
 - [设计](docs/design.md)：稳定产品规则与第一版边界；
 - [Session 整理设计](docs/session-consolidation.md)：完整流程、状态机和数据契约；
