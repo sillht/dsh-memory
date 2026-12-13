@@ -171,8 +171,8 @@ Memory 是 DSH Settings 中独立 section，包含：
 | 页面 | 职责 |
 |---|---|
 | 全局记忆 | 编辑完整 `GLOBAL.md`，使用 revision 保存 |
-| 工作区记忆 | 浏览 Workspace、索引和详细记录，批量提交 mutation |
-| 会话整理 | 先选择 Workspace，再按标题浏览稳定 Session，支持点击排队串行整理、取消/清空排队、忽略/撤销忽略并查看 receipt；内部整理 Workspace 不显示且不能作为来源 |
+| 工作区记忆 | 浏览 Workspace、索引和详细记录（默认折叠为单行摘要，支持按需展开编辑与全部展开/折叠），批量提交 mutation |
+| 会话整理 | 先选择 Workspace，再按标题浏览稳定顶层 Session（自动排除子 Agent / 侧边会话，分叉会话保留并标记），支持点击排队串行整理、取消/清空排队、忽略/撤销忽略并查看 receipt；内部整理 Workspace 不显示且不能作为来源 |
 | 设置 | 从 DSH 已激活的文本模型中选择整理模型，并按需开启详细 Debug 日志与「保留整理审计会话」（默认均关闭）；凭据和每个 route 的模型能力仍由 DSH 管理 |
 
 页面顶部另有只读状态摘要，展示本机 memory root、字节数和 Workspace 数量；错误与最近操作结果在当前页面就地显示。

@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://badgen.net/badge/version/1.2.1/blue" alt="version 1.2.1" />
+  <img src="https://badgen.net/badge/version/1.3.2/blue" alt="version 1.3.2" />
   <img src="https://badgen.net/badge/license/MIT/green" alt="MIT license" />
   <img src="https://badgen.net/badge/format/DSH%20bundle/8257D0" alt="DSH bundle" />
 </p>
@@ -24,7 +24,7 @@
 
 </div>
 
-> **Fork Notice**: This repository is a personal enhanced fork of [`hr98w/dsh-memory`](https://github.com/hr98w/dsh-memory) (v0.1.5), published as `@sillht/dsh-memory` (currently **v1.2.1**). Key enhancements include **Windows default path & debug log path fixes**, **malformed JSON auto-retry**, **click-to-queue serial consolidation**, **stealth consolidation by default (zero temp session/cache residue)**, and **resilience hardening**. See [CHANGELOG.md](CHANGELOG.md) for full details (maintained primarily in Chinese alongside [README.md](README.md)).
+> **Fork Notice**: This repository is a personal enhanced fork of [`hr98w/dsh-memory`](https://github.com/hr98w/dsh-memory) (v0.1.5), published as `@sillht/dsh-memory` (currently **v1.3.2**, requiring DSH `>=0.3.0-rc.1 <0.4.0-0`). Key enhancements include **DSH 0.3.0 compatibility with non-top-level session filtering (excluding subagent/side chats & badging forked sessions)**, **collapsible Workspace memory records with expand/collapse-all**, **Windows default path & original non-ASCII workspace name preservation**, **click-to-queue serial consolidation**, **stealth consolidation by default (zero temp session/cache residue)**, and **resilience hardening**. See [CHANGELOG.md](CHANGELOG.md) for full details (maintained primarily in Chinese alongside [README.md](README.md)).
 
 ## Memory that carries forward
 
@@ -89,8 +89,8 @@ Memory appears as a dedicated section in DSH Settings:
 | Page | Purpose |
 |---|---|
 | Global Memory | Read and edit `GLOBAL.md`, which is available across Workspaces |
-| Workspace Memory | Browse, create, update, and delete project-specific memories |
-| Session Consolidation | Browse stable Sessions by Workspace, click to queue serial reviews, cancel/clear queued items, ignore/unignore, and inspect the latest result |
+| Workspace Memory | Browse, create, update, and delete project-specific memories; the derived index and each record card collapse to a compact summary by default with on-demand expansion and expand/collapse-all |
+| Session Consolidation | Browse stable top-level Sessions by Workspace (automatically excludes subagent/side sessions and badges forked sessions), click to queue serial reviews, cancel/clear queued items, ignore/unignore, and inspect the latest result |
 | Settings | Select an active DSH text model for consolidation and optionally enable Debug logs or "Keep consolidation audit sessions" (both off by default) |
 
 ![dsh-memory Settings page](docs/assets/memory-settings.png)
@@ -99,7 +99,7 @@ Memory appears as a dedicated section in DSH Settings:
 
 ### Requirements
 
-- DeepSeek Harness installed (Desktop or `dsh web`).
+- DeepSeek Harness `>=0.3.0-rc.1 <0.4.0-0` installed (Desktop or `dsh web`; DSH `0.2.x` is no longer supported since v1.3.1).
 - Building from source also requires Node.js `^22.19.0 || >=24.0.0` and pnpm.
 
 ### Install from a local `.tgz` package (Recommended)
@@ -108,10 +108,10 @@ This fork is currently distributed as a local `.tgz` package (not published to n
 
 ```sh
 # DSH Desktop / default profile
-dsh plugin add ./sillht-dsh-memory-1.2.1.tgz
+dsh plugin add ./sillht-dsh-memory-1.3.2.tgz
 
 # Or for dsh web
-dsh plugin --profile web add ./sillht-dsh-memory-1.2.1.tgz
+dsh plugin --profile web add ./sillht-dsh-memory-1.3.2.tgz
 ```
 
 > If you previously installed `@hr98w/dsh-memory` or an older `@sillht/dsh-memory`, remove it before installing the new package. Fully restart DSH Desktop or `dsh web` after installation; refreshing the page alone does not reload Host code.
@@ -182,7 +182,7 @@ Run `pnpm run check` before submitting code. See [docs/development.md](docs/deve
 
 ## Documentation
 
-- [Changelog](CHANGELOG.md): complete version history (v1.0.0 – v1.2.1) and detailed changes since upstream v0.1.5 (in Chinese);
+- [Changelog](CHANGELOG.md): complete version history (v1.0.0 – v1.3.2) and detailed changes since upstream v0.1.5 (in Chinese);
 - [Architecture](docs/architecture.md): implemented components and Host/Browser request flows;
 - [Design](docs/design.md): stable product rules and v0.1 boundaries;
 - [Session consolidation](docs/session-consolidation.md): full flow, state machine, and data contracts;

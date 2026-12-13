@@ -14,7 +14,7 @@
 | 计划 | 当前推荐方案，讨论确认后按切片实现 |
 | 待讨论 | 会显著影响安全、用户体验或数据格式，写代码前需要确认 |
 
-M3-A 至 M3-E 及 Fork 增强（v1.0.0 ~ v1.2.1）均已实现：稳定输入、来源 Workspace proposal 校验、受限多轮 worker、点击排队串行整理、默认无痕模式与残留清理、畸形 JSON 自动重试 1 次、失败 receipt、并发去重、Workspace CAS、跨 source revision 的 pending recovery、`sessions/consolidate` / `skip` / `unskip` RPC、Sessions UI、真实路径 Debug 日志、整理模型选择以及缺失会话/损坏文件容错加固。
+M3-A 至 M3-E 及 Fork 增强（v1.0.0 ~ v1.3.2）均已实现：稳定输入、来源 Workspace proposal 校验、受限多轮 worker、点击排队串行整理、默认无痕模式与残留清理、畸形 JSON 自动重试 1 次、失败 receipt、并发去重、Workspace CAS、跨 source revision 的 pending recovery、`sessions/consolidate` / `skip` / `unskip` RPC、Sessions UI、真实路径 Debug 日志、整理模型选择、缺失会话/损坏文件容错加固，以及 DSH `0.3.0-rc.1` 兼容（`dsh-session-store`、`sessionData.getStatesFromCache` 冷标题、排除 `subagent`/`side` 附属会话与分叉会话标记）和工作区记忆默认折叠 UI。
 
 ## 2. 目标与非目标
 
@@ -101,6 +101,7 @@ UI 中显示的“可以整理”只是一次轻量候选判断，不是授权�
 - snapshot id 在两次观察中各出现一次；
 - source revision 相同；
 - Agent registry 中不存在同 id Agent；
+- 属于顶层主线会话（`header.origin === undefined`，自动排除 `subagent` 与 `side` 附属会话；分叉主线会话 `header.isSeeded === true` 保留并展示「分叉」标签）；
 - header 带合法绝对 cwd，并能解析为 Workspace。
 
 Agent registry 存在表示 Agent 仍然 live，可能是 `idle` 或 `running`。为了防止 idle Agent 随后继续接收消息，二者都不能整理。计划将 UI 文案从“正在运行”改为更准确的“Agent 仍处于活动状态”。
@@ -110,7 +111,7 @@ Agent registry 存在表示 Agent 仍然 live，可能是 `idle` 或 `running`�
 已确定：触发整理后不信任列表结果。Host 重新执行：
 
 1. 取得唯一的第一次 snapshot；
-2. 排除 live、无 cwd 和非法 Workspace；
+2. 排除 live、非顶层附属会话（`header.origin !== undefined`）、归档会话、无 cwd 和非法 Workspace；
 3. 使用 `SessionPersistence.inspect()` 读取完整逻辑事件，而不是扫描 JSONL；
 4. 验证 inspection metadata 与 snapshot 的 id、createdAt、cwd 一致；
 5. 读取 Global content/revision 与当前 Workspace records、index 和 revision；
@@ -158,7 +159,7 @@ worker 的模型可见信息分两部分：
 
 ### 6.4 模型与运行限制
 
-已实现：完整 source events 只留在 Host。模型可见 turn evidence 通过 DSH `foldSurface()` 计算当前消息 surface，并按原始 `turn/start` / `turn/end` 保存证据范围：
+已实现：完整 source events 只留在 Host。模型可见 turn evidence 通过 `@deepseek-ai/dsh-session-store` 的 `foldSurface()` 计算当前消息 surface，并按原始 `turn/start` / `turn/end` 保存证据范围：
 
 - 只保留 `source.kind=user` 的文本 user message；普通插件注入的 runtime context 被排除；
 - surface replacement 产生的 compaction summary 保留，已被遮蔽的旧消息不重复进入；

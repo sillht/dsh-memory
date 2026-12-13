@@ -24,7 +24,7 @@
 
 ### [1.3.2] - 2026-12-13（工作区记忆支持默认折叠与按需展开编辑）
 
-> 关联单据：[Issue #17](https://github.com/sillht/dsh-memory/issues/17)
+> 关联单据：[Issue #17](https://github.com/sillht/dsh-memory/issues/17) · [PR #18](https://github.com/sillht/dsh-memory/pull/18)
 
 - **为什么要改**：工作区记忆条目增多后，设置页中「派生索引（`MEMORY.md`）」与每条「记忆记录」默认全部展开会拉长页面，翻找特定主题很费力。
 - **具体改动**：
@@ -35,7 +35,7 @@
 
 ### [1.3.1] - 2026-12-13（适配 DSH 0.3.0、冷标题修复与非顶层会话过滤）
 
-> 关联单据：[Issue #14](https://github.com/sillht/dsh-memory/issues/14)
+> 关联单据：[Issue #14](https://github.com/sillht/dsh-memory/issues/14) · [PR #16](https://github.com/sillht/dsh-memory/pull/16)
 >
 > **Breaking Change**：本版本起最低要求 DSH `0.3.0-rc.1`（不再兼容 DSH `0.2.x`）。
 
