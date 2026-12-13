@@ -55,7 +55,7 @@ Agent step                         Web Browser
 
 ## MemoryStore
 
-`MarkdownMemoryStore` 是 `ctx.memoryStore` 的第一版 Service Provider。模型工具、Browser API 和未来的 `SessionConsolidator` 都是 Consumer，不直接操作文件。
+`MarkdownMemoryStore` 是 `ctx.memoryStore` 的 Service Provider。模型工具、Browser API 和 `SessionConsolidator` 都是 Consumer，不直接操作文件。
 
 Global revision 是规范化后 `GLOBAL.md` UTF-8 内容的 SHA-256。Workspace revision 按文件名排序，对每个详细文件的文件名和完整 UTF-8 内容做长度前缀哈希；派生的 `MEMORY.md` 不参与 revision。
 
@@ -69,7 +69,7 @@ Workspace commit 在同一 scope 的进程内锁中完成：读取并比较 revi
 
 ## Workspace identity
 
-v0.1 使用 lexical absolute cwd 作为身份输入：`path.resolve(cwd)` 后计算 SHA-256 的前 16 个十六进制字符，并以 cwd basename 的安全 slug 作为可读前缀：
+当前使用 lexical absolute cwd 作为身份输入：`path.resolve(cwd)` 后计算 SHA-256 的前 16 个十六进制字符，并以 cwd basename 的安全 slug 作为可读前缀：
 
 ```text
 <slug>-<sha256(normalized-absolute-cwd)[0:16]>
@@ -135,7 +135,7 @@ Workspace 编辑先保留在 Browser 草稿中；派生索引（`MEMORY.md`）�
 
 Session 列表连续调用两次 `SessionPersistence.listSnapshots()`，以 source-qualified revision 判断观察期间是否稳定，再通过 live Agent registry 否决正在运行的 Session，并使用 `MemoryStore` 的 cwd 规则投影 opaque Workspace id 与显示名。内部 `session-memory-review-…-attempt-…` worker id、cwd 属于 `$DSH_HOME/memory/consolidator-workspace` 的全部 Session、非顶层附属 Session（`header.origin !== undefined`，即 `subagent` 与 `side` 会话），以及可选 `WorkspaceRegistry` 标记的归档 Session 都在分类前排除，因此不会进入 Browser 分组或成为整理来源；`SessionConsolidator.prepare()` 在完整历史读取前重复执行内部 cwd、非顶层 `origin` 与归档拒绝，稳定重观察后和 commit barrier 前再次检查归档状态，防止绕过列表直接调用 endpoint。普通顶层分叉会话（`header.origin === undefined` 且 `header.isSeeded === true`）保留并向前端透传 `forked: true`，在卡片标题旁展示「分叉」标签。DSH 归档只隐藏 Session，不删除其持久化文件；没有 `WorkspaceRegistry` 的 Headless 组合继续使用原有的持久化与 live 判断。标题来自 DSH 日志中的最新 `session/title` 事件：live Session 读取 `sessionProjections.snapshot()`，cold Session 通过 `ctx.sessionData.getStatesFromCache(header, ['title'], { acceptLowerFormatVersion: true })` 仅解码 `title` 字段；服务缺失或读取异常时记录一次性去重 `ctx.logger.warn` 并降级为无标题。列表不扫描 JSONL、不读取完整事件，也不调用模型；它附带最新 receipt 的浏览器安全摘要，并区分该 receipt 是否属于当前 source revision。Browser 将当前 revision 上的 `committed` 或 `no-change` 投影为“已整理”并禁用整理按钮；失败 receipt 或新增对话后的旧 receipt 仍允许显式重试。Browser 按 opaque Workspace id 分组，保留无 cwd 或不可解析条目的“未归属”分组，不按可能重名的显示名合并。若相关 Host 服务不存在，`sessions/list` 返回显式 unavailable 状态，Headless 组合仍可加载。
 
-`sessions/consolidate` 只接受 Session id，并同步等待一次显式 attempt。Browser 侧由插件级 `ConsolidationQueue` 统一串行调度：用户可连续点击多个会话加入队列、点击取消排队或清空排队，且关闭 Settings 面板后队列在后台继续执行，不再锁死整张会话表。`sessions/skip` 与 `sessions/unskip` 用于零模型调用地忽略/撤销忽略当前 `sourceRevision` 的会话。Host 在明确注入 `sessionPersistence`、`agents`、`sessions`、`systemPrompt`、`tools` 和 `llm` 的可选 child fiber 中组装 consolidator、受限 worker、receipt store、replay 与 runner；服务缺失时 endpoint 明确不可用，不影响其他 Consumers。响应仅返回终态、恢复标记、review id、attempt、变化数量与解析后的 `debugLogPath`，不暴露模型路由、cwd、Workspace key 或 revision。Browser 双重解析响应，完成后刷新列表，因此同 revision 的终态 receipt 和后续新增对话形成的新 revision 都能被识别。
+`sessions/consolidate` 接受 Session id（以及重新整理时的可选 `forceInChat`），并同步等待一次显式 attempt。Browser 侧由插件级 `ConsolidationQueue` 统一串行调度：用户可连续点击多个会话加入队列、点击取消排队或清空排队，且关闭 Settings 面板后队列在后台继续执行，不再锁死整张会话表。`sessions/skip` 与 `sessions/unskip` 用于零模型调用地忽略/撤销忽略当前 `sourceRevision` 的会话。Host 在明确注入 `sessionPersistence`、`agents`、`sessions`、`systemPrompt`、`tools` 和 `llm` 的可选 child fiber 中组装 consolidator、受限 worker、receipt store、replay 与 runner；服务缺失时 endpoint 明确不可用，不影响其他 Consumers。响应仅返回终态、恢复标记、review id、attempt、变化数量与解析后的 `debugLogPath`，不暴露模型路由、cwd、Workspace key 或 revision。Browser 双重解析响应，完成后刷新列表，因此同 revision 的终态 receipt 和后续新增对话形成的新 revision 都能被识别。
 
 worker 监听自身 scope 的 `agent/error`：Agent loop 收敛到 idle 后若捕获到错误，才归类为 Provider 失败；创建、flush、dispose 和其他未知异常归类为内部错误。遇到 `MALFORMED_RESPONSE` 或工具参数 JSON 解析错误导致的 `provider-failed` 时，runner 自动重试 1 次。用户开启 Debug 后，新 attempt 会把阶段、route、计数和脱敏错误链追加到 `<memoryRoot>/debug/<review-id>/attempt-<n>.jsonl`（界面展示 Host 解析后的真实绝对路径）；默认关闭。日志不复制 evidence、memory/proposal 正文，写日志失败只产生 Host warning，不改变 receipt 结果。
 
