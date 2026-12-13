@@ -1,6 +1,6 @@
 /** Deterministic, compact model-facing projection of one logical Session log. */
 
-import { foldSurface } from '@deepseek-ai/dsh-session'
+import { foldSurface } from '@deepseek-ai/dsh-session-store'
 
 export const MAX_INLINE_CODE_BLOCK_BYTES = 4_096
 export const MAX_PLAIN_TEXT_BLOCK_BYTES = 6_144

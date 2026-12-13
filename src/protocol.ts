@@ -83,6 +83,7 @@ export type SessionSummary = {
   workspaceId: WorkspaceId | null
   workspaceName: string | null
   latestReceipt: SessionReceiptSummary | null
+  forked?: boolean
 } & (
   | { eligible: true; reason: null }
   | { eligible: false; reason: SessionIneligibleReason }
@@ -468,16 +469,29 @@ export function parseConsolidationModelSelectResponse(value: unknown): Consolida
 
 function parseSessionSummary(value: unknown, label: string): SessionSummary {
   const record = requireRecord(value, label)
-  requireExactKeys(record, [
-    'sessionId',
-    'title',
-    'createdAt',
-    'workspaceId',
-    'workspaceName',
-    'eligible',
-    'reason',
-    'latestReceipt',
-  ], label)
+  const expectedKeys = 'forked' in record
+    ? [
+        'sessionId',
+        'title',
+        'createdAt',
+        'workspaceId',
+        'workspaceName',
+        'eligible',
+        'reason',
+        'latestReceipt',
+        'forked',
+      ]
+    : [
+        'sessionId',
+        'title',
+        'createdAt',
+        'workspaceId',
+        'workspaceName',
+        'eligible',
+        'reason',
+        'latestReceipt',
+      ]
+  requireExactKeys(record, expectedKeys, label)
   const sessionId = requireNonEmptySingleLine(record.sessionId, `${label}.sessionId`)
   const title = record.title === null ? null : requireNonEmptySingleLine(record.title, `${label}.title`)
   if (!isNonNegativeInteger(record.createdAt)) throw new TypeError(`${label}.createdAt must be a non-negative integer`)
@@ -493,7 +507,16 @@ function parseSessionSummary(value: unknown, label: string): SessionSummary {
   const latestReceipt = record.latestReceipt === null
     ? null
     : parseSessionReceiptSummary(record.latestReceipt, `${label}.latestReceipt`)
-  const base = { sessionId, title, createdAt: record.createdAt, workspaceId, workspaceName, latestReceipt } as const
+  const forked = 'forked' in record ? requireBoolean(record.forked, `${label}.forked`) : undefined
+  const base = {
+    sessionId,
+    title,
+    createdAt: record.createdAt,
+    workspaceId,
+    workspaceName,
+    latestReceipt,
+    ...(forked === undefined ? {} : { forked }),
+  } as const
   if (record.eligible === true) {
     if (record.reason !== null) throw new TypeError(`${label}.reason must be null when eligible`)
     return { ...base, eligible: true, reason: null }

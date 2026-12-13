@@ -8,7 +8,7 @@
 
 ## 一、与原版 `hr98w/dsh-memory` 的核心差异总览
 
-| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory` (v1.2.2) |
+| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory` (v1.3.1) |
 | --- | --- | --- |
 | **全局记忆安全** | 离线会话整理可以修改 `GLOBAL.md`（容易把单项目细节污染到全局） | **三层物理锁死**（提示词 + 工具 Schema + Host 校验），离线整理只改当前工作区，全局记忆仅允许对话中由用户明确指令修改 |
 | **提示词结构** | 英文提示词，底层协议与偏好混写 | **双层解耦中文提示词**：底层协议（勿改）与用户偏好（可自由调整）分离，中文优先并强调沉淀踩坑经验 |
@@ -21,6 +21,25 @@
 ---
 
 ## 二、版本详细变更记录
+
+### [1.3.1] - 2026-12-13（适配 DSH 0.3.0、冷标题修复与非顶层会话过滤）
+
+> 关联单据：[Issue #14](https://github.com/sillht/dsh-memory/issues/14)
+>
+> **Breaking Change**：本版本起最低要求 DSH `0.3.0-rc.1`（不再兼容 DSH `0.2.x`）。
+
+- **为什么要改**：
+  1. DSH `0.3.0-rc.1` 将 `@deepseek-ai/dsh-session` 拆分为纯定义库与运行态 `@deepseek-ai/dsh-session-store`，并将 `foldSurface` 迁至新包，导致旧版插件在模块加载期抛错、`fiberPhase: null` 静默失效；
+  2. DSH `0.3.0-rc.1` 移除了 `sessionProjectionCache.cachedSnapshot(header)`，冷会话标题读取静默降级为「未命名会话」；
+  3. 原 `package.json` 未声明 `engines.dsh`，导致跨大版本升级时兼容性门禁静默放行而非明确提示；同时前端升级至 React 19，需要放宽 `peerDependencies.react` 范围；
+  4. DSH `0.3.0` 引入 `SessionHeader.origin` 区分非顶层附属会话（`subagent` 与 `side`），这类会话无长期记忆价值且易混入设置页列表或重复扫描继承前缀。
+- **具体改动**：
+  1. **迁移 `foldSurface` 导入与声明**（`src/consolidation-evidence.ts`、`src/dsh-runtime.d.ts`、`vitest.config.ts`、`tests/stubs/dsh-session.ts`、`tests/stubs/dsh-session-store.ts`）：改为从 `@deepseek-ai/dsh-session-store` 导入 `foldSurface`，并拆分对应的类型声明与测试 stub，保持零 `@deepseek-ai/dsh-*` 硬依赖。
+  2. **修复冷会话标题丢失并消除静默降级**（`src/host-contracts.ts`、`src/index.ts`、`src/session-catalog.ts`）：冷读服务由 `ctx.sessionProjectionCache` 切换为 `ctx.sessionData.getStatesFromCache(header, ['title'], { acceptLowerFormatVersion: true })`，仅解码 `title` 字段；对宿主接口缺失或调用异常增加一次性去重 `ctx.logger.warn` 告警。
+  3. **过滤非顶层附属会话并标记分叉会话**（`src/session-catalog.ts`、`src/session-consolidator.ts`、`src/protocol.ts`、`src/client/MemorySection.tsx`）：仅保留 `header.origin === undefined` 的普通顶层会话，在列表展示与整理准备两处同步排除 `subagent` 与 `side` 会话；对 `header.isSeeded === true` 的分叉主线会话透传 `forked: true`，并在设置页卡片标题旁展示「分叉」标签。
+  4. **补齐版本兼容性门禁与 React 19 范围**（`package.json`）：新增 `"engines": { "dsh": ">=0.3.0-rc.1 <0.4.0-0" }`，将 `peerDependencies.react` 放宽为 `"^18.2.0 || ^19.0.0"`，并补充全套回归测试。
+
+---
 
 ### [1.2.2] - 2026-12-09（中文工作区名、安全阀与提示词契约对齐）
 

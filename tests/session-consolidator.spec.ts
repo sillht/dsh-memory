@@ -25,8 +25,16 @@ function createStore(): MarkdownMemoryStore {
   return store
 }
 
-function snapshot(revision = 'source:a', cwd = '/work/project-alpha'): MemorySessionSnapshot {
-  return { header: { id: 'source-session', createdAt: 42, cwd }, revision }
+function snapshot(revision = 'source:a', cwd = '/work/project-alpha', origin?: string): MemorySessionSnapshot {
+  return {
+    header: {
+      id: 'source-session',
+      createdAt: 42,
+      cwd,
+      ...(origin === undefined ? {} : { origin }),
+    },
+    revision,
+  }
 }
 
 function inspection(cwd = '/work/project-alpha'): MemorySessionInspection {
@@ -94,6 +102,22 @@ describe('SessionConsolidator input preparation', () => {
       preview: { changed: true, records: [{ name: 'existing-rule' }, { name: 'new-rule' }] },
     })
     await expect(consolidator.prepare('source-session')).resolves.toHaveProperty('reviewId', prepared.reviewId)
+  })
+
+  it('rejects non-top-level Sessions (subagent and side) before loading event logs', async () => {
+    for (const origin of ['subagent', 'side']) {
+      let inspected = false
+      const consolidator = new SessionConsolidator(createStore(), {
+        async listSnapshots() { return [snapshot('source:a', '/work/project-alpha', origin)] },
+        async inspect() { inspected = true; return inspection() },
+      }, { get() { return undefined } })
+
+      await expect(consolidator.prepare('source-session')).rejects.toMatchObject({
+        code: 'workspace-unavailable',
+        message: expect.stringContaining(origin),
+      })
+      expect(inspected).toBe(false)
+    }
   })
 
   it('rejects a live Session before loading its complete event log', async () => {
