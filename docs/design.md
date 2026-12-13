@@ -1,4 +1,4 @@
-# dsh-memory 设计
+# DSH Memory Lite 设计
 
 本文只记录稳定的产品规则和第一版边界。已经实现的代码结构见 [architecture.md](architecture.md)，下一步工作见 [roadmap.md](roadmap.md)，命令与验证见 [development.md](development.md)。
 
@@ -31,14 +31,17 @@
 $DSH_HOME/memory/
 ├── GLOBAL.md
 ├── settings.yml
+├── reviews/
+│   ├── review-<hash>.md
+│   └── in-chat-markers.json
 ├── debug/                         # 仅在用户开启详细调试后写入
 │   └── <review-id>/attempt-<n>.jsonl
-├── workspaces/
-│   └── <workspace-key>/
-│       ├── MEMORY.md
-│       └── <memory-name>.md
-└── reviews/
-    └── <review-id>.md
+├── consolidator-workspace/        # 仅在开启「保留整理审计会话」时按需创建
+└── workspaces/
+    └── <workspace-key>/
+        ├── .workspace.json        # 保存原始工作区展示名
+        ├── MEMORY.md
+        └── <memory-name>.md
 ```
 
 `GLOBAL.md` 是一份完整 Markdown，建议使用 `User Profile`、`User Preferences` 和 `General Tips` 三个章节。单个项目里的观察不能自动提升为 Global。
@@ -142,7 +145,7 @@ Session 整理是第一版核心闭环。它的目标是从一个已经持久化
   -> 受限 Consolidator Agent 通过多轮工具调用形成 Workspace put/delete/no-change proposal
   -> Host 校验 proposal、source revision 和 Workspace memory revision
   -> MemoryStore 原子提交变化
-  -> 保存 Markdown receipt，并在默认无痕模式下清理临时会话与内部缓存痕迹
+  -> 保存 Markdown receipt（默认无痕模式直连 ctx.llm.prepareCall()，不产生临时会话与缓存残留）
 ```
 
 约束：
@@ -175,7 +178,7 @@ Memory 是 DSH Settings 中独立 section，包含：
 | 会话整理 | 先选择 Workspace，再按标题浏览稳定顶层 Session（自动排除子 Agent / 侧边会话，分叉会话保留并标记），支持点击排队串行整理、取消/清空排队、忽略/撤销忽略并查看 receipt；内部整理 Workspace 不显示且不能作为来源 |
 | 设置 | 从 DSH 已激活的文本模型中选择整理模型，并按需开启详细 Debug 日志与「保留整理审计会话」（默认均关闭）；凭据和每个 route 的模型能力仍由 DSH 管理 |
 
-页面顶部另有只读状态摘要，展示本机 memory root、字节数和 Workspace 数量；错误与最近操作结果在当前页面就地显示。
+页面顶部另有只读状态摘要，展示启用状态、工作区数量与全局记忆估算 token（本机记忆目录路径在「设置」页展示并支持一键复制）；错误与最近操作结果在当前页面就地显示。
 
 Browser 与 Host 是两个 Cordis tree。Browser 只能通过 `/memory` Connection RPC 使用受校验的业务值（页面在非 loopback 访问时禁用 Memory 操作），不能直接访问 Host `ctx`、文件系统、`MemoryStore` 或 `SessionPersistence`。
 

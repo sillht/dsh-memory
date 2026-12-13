@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="docs/assets/dsh-memory-logo.png" alt="dsh-memory logo" width="180" />
+  <img src="docs/assets/dsh-memory-lite-logo.svg" alt="DSH Memory Lite logo" width="112" />
 </p>
 
-<h1 align="center">@sillht/dsh-memory</h1>
+<h1 align="center">DSH Memory Lite</h1>
 
 <p align="center">
-  融合 Claude Code 的 Auto Memory 与 Codex 的 Session 记忆整理，为 DeepSeek Harness 提供简单、透明、上下文友好的长期记忆。
+  <code>@sillht/dsh-memory-lite</code> — 为 DeepSeek Harness 打造的透明、基于本地 Markdown 的轻量化记忆插件。
 </p>
 
 <p align="center">
@@ -13,185 +13,134 @@
 </p>
 
 <p align="center">
-  <img src="https://badgen.net/badge/version/1.3.3/blue" alt="version 1.3.3" />
-  <img src="https://badgen.net/badge/license/MIT/green" alt="MIT license" />
-  <img src="https://badgen.net/badge/format/DSH%20bundle/8257D0" alt="DSH bundle" />
+  <img src="https://badgen.net/badge/version/1.4.0/2563EB" alt="version 1.4.0" />
+  <img src="https://badgen.net/badge/DSH/%3E%3D0.3.0-rc.1/3B82F6" alt="DSH >=0.3.0-rc.1" />
+  <img src="https://badgen.net/badge/license/MIT/10B981" alt="MIT license" />
 </p>
 
 <div align="center">
 
-[设计灵感](#设计灵感claude-code--codex) · [核心能力](#核心能力) · [安装](#安装) · [开始使用](#开始使用) · [评测](#评测) · [数据与隐私](#数据与隐私) · [文档](#文档)
+[设计灵感](#设计灵感) · [核心能力](#核心能力) · [安装](#安装) · [开始使用](#开始使用) · [数据与隐私](#数据与隐私) · [文档](#文档)
 
 </div>
 
-> **Fork 说明**：本仓库基于 [`hr98w/dsh-memory`](https://github.com/hr98w/dsh-memory)（v0.1.5）二次开发维护，包名为 `@sillht/dsh-memory`（当前版本 **v1.3.3**，要求 DSH `>=0.3.0-rc.1 <0.4.0-0`）。相较上游重点新增了 **DSH 主题变量对齐的极简设置页 UI（自动随 Everforest / 浅色 / 深色主题联动）**、**DSH 0.3.0 兼容与非顶层会话过滤（排除子 Agent/侧边会话、标记分叉会话）**、**工作区记忆默认折叠与按需展开编辑**、**Windows 默认路径与中文工作区名支持**、**点击排队串行整理**、**默认无痕整理（零临时会话/缓存残留）** 以及 **缺失会话与损坏文件容错加固**。完整改动记录请查看 [CHANGELOG.md](CHANGELOG.md)。
+> **Fork 与评测说明**：本项目基于 [`hr98w/dsh-memory`](https://github.com/hr98w/dsh-memory)（v0.1.5，MIT 协议）二次开发并更名为 **DSH Memory Lite**，特别感谢原作者 [`hr98w`](https://github.com/hr98w) 的开创性工作（原作者在原项目中提供过 LoCoMo-10 基准评测与[结果报告](https://hr98w.github.io/dsh-memory/)）。本分支按个人使用习惯，对 **UI 界面、无痕后台整理、交互体验与整理提示词（Prompt）等** 做了较多调整与重构，未另行复跑评测。
 
-## 让记忆延续到下一次对话
+---
 
-普通 Session 结束后，Agent 很容易忘记用户偏好、项目约束和已经验证过的经验。`dsh-memory` 把这些长期信息保存在用户本机的 Markdown 文件中，并在后续请求中只提供 Global 记忆和当前 Workspace 的记忆索引。
+## 设计灵感
 
-它不依赖外部记忆数据库或专用记忆服务，也不把所有历史对话塞回上下文：Agent 先看到小型索引，再使用 DSH 已有的文件搜索工具按需读取少量详细记忆。
+**DSH Memory Lite** 借鉴了两种已经在 Coding Agent 中验证过的简单机制，把它做成一个**够用、轻巧、看得见也改得动**的本地记忆插件：
 
-## 评测
+- **借鉴 [Claude Code](https://code.claude.com/docs/en/memory)**：用精简的 `MEMORY.md` 作为工作区索引，详细记忆以独立 Markdown 文件存放，由 Agent 按需读取，不把全部历史对话塞进上下文。
+- **借鉴 [Codex](https://learn.chatgpt.com/docs/customization/memories)**：从已结束且稳定的历史会话中提炼可复用的项目事实与经验，持续沉淀到对应工作区。
 
-仓库内置与插件发布代码隔离的 [LoCoMo-10 评测](benchmark/locomo/README.md)，可对比无记忆 baseline、仅在线记忆、在线记忆加 Session 整理三种模式。评测文档提供 `conv-26` 和全部 10 个 sample 的可复制命令、环境变量、Judge、Score 与[交互式结果报告](https://hr98w.github.io/dsh-memory/)。
+**定位与能力边界**：
+- 本插件专注**轻量化文件记忆**——不引入向量数据库、知识图谱或任何外部依赖服务。
+- 仅整理顶层主会话（含分叉会话），**自动排除**子 Agent 与侧边临时会话。
+- **明确不做后台自动整理全局记忆（`GLOBAL.md`）**：全局记忆会自动注入所有新会话，本身变动频率很低；如果每次整理会话都顺带分析和重写全局记忆，不仅会带来不必要的 Token 消耗，还容易误改核心个人偏好。因此 `GLOBAL.md` 仅支持在设置页手动编辑，或在对话中明确要求 Agent 调用 `memory_update` 写入。
 
-![LoCoMo-10 三种模式准确率对比](docs/assets/locomo10-accuracy.svg)
-
-本次保留的完整结果中，Baseline 为 2.60%，Memory 为 73.05%，Memory + Consolidate 为 77.60%。完整结果、实验限制和逐题回答请查看交互式报告。
-
-Baseline 不提供历史对话；两种记忆模式先读取历史形成记忆。每种模式保留一组完整结果，并非多次独立实验的平均值；这不是与完整上下文或其他记忆系统的横向比较。[实验复盘](docs/locomo-retrospective.md)记录了设置、观察和局限。
-
-## 设计灵感：Claude Code × Codex
-
-`dsh-memory` 没有引入向量数据库或独立记忆服务，而是组合了两类已经在 Coding Agent 中得到应用的简单机制：
-
-| 灵感来源 | 借鉴的思路 | dsh-memory 的实现 |
-|---|---|---|
-| [Claude Code](https://code.claude.com/docs/en/memory) | 用精简的 `MEMORY.md` 作为索引，详细 Markdown 由 Agent 按需读取 | 自动提供 Global 记忆与当前 Workspace 索引，详细记忆通过 DSH 文件工具渐进式披露 |
-| [Codex](https://learn.chatgpt.com/docs/customization/memories) | 从符合条件的历史 Session 中提取并整理可复用记忆 | 筛选已结束且稳定的 DSH Session，由独立、受限的整理 Agent 提出记忆变化 |
-
-`dsh-memory` 融合了这两种思路：以 Markdown 分层保存和按需披露记忆，并从历史 Session 中持续提炼可复用的信息。
+---
 
 ## 核心能力
 
 | 能力 | 说明 |
 |---|---|
-| 本地 Markdown | 权威记忆保存在 `$DSH_HOME/memory`（未设置 `DSH_HOME` 时自动按系统主目录解析，兼容 Windows Desktop 与 Web），可直接阅读和备份 |
-| Global / Workspace 隔离 | Global 保存跨项目偏好；项目事实只进入当前 Workspace |
-| Claude Code 式渐进披露 | 先提供 Global 记忆与当前 Workspace 索引，详细 Markdown 只在相关时按需打开 |
-| 安全写入与容错 | Agent 与 Web UI 共用安全写入机制并拒绝并发覆盖；损坏的设置/记录文件与已删除会话均会优雅降级而不崩溃 |
-| Codex 式排队整理 | 筛选已结束且稳定的历史 Session，支持**点击连续排队串行整理**（可取消/清空排队，关闭设置页后台继续执行）；仅更新来源 Workspace 记忆（全局记忆仅支持在设置页手动编辑或对话内显式调用 `memory_update` 修改），模型输出畸形 JSON 时自动重试 1 次 |
-| 默认无痕整理 | 整理默认直连 DSH 原生 `ctx.llm.prepareCall()` 在内存中运行：不建任何临时会话、不建 `consolidator-workspace` 目录、不产生侧栏「未分组」与 `session_projcache` 残留（仍完全使用设置页自选模型）；需要排错或审计时可在设置页按需开启「保留整理审计会话」 |
-| 可观察性 | 每次整理保存精简结果记录；可选 Debug 日志记录真实路径、阶段和错误链，但不复制对话正文或凭据 |
-| 双语界面 | Memory 页面跟随 DSH Web / Desktop 的中文或英文 locale |
+| 本地 Markdown 存储 | 所有记忆直接以可读、可备份的 Markdown 文件保存在 `$DSH_HOME/memory/` 下，无黑盒数据库 |
+| Global / Workspace 隔离 | `GLOBAL.md` 保存跨项目个人偏好并自动注入新会话；项目事实与经验仅归属对应工作区 |
+| 索引 + 按需渐进读取 | 对话时仅提供全局记忆与当前工作区 `MEMORY.md` 索引，详细文件由 Agent 在需要时按需打开 |
+| 默认无痕后台整理 | 直连 DSH 原生 `ctx.llm.prepareCall()` 在内存中运行，不创建临时会话、不留侧栏「未分组」与缓存垃圾（完全使用设置页指定的整理模型；排错时可按需开启「保留整理审计会话」） |
+| 排队整理与清晰状态反馈 | 支持连续点击排队串行整理、关闭设置页后台继续执行；精确判定「对话内已整理」；遇到内容过长、超时或模型调用失败时持久化展示状态与处理建议 |
+| 主题自适应极简设置页 | 对齐 DSH 官方 CSS 主题变量（自动跟随浅色 / 深色及各类 DSH 主题插件），工作区记忆默认折叠、按需展开编辑，支持中英文双语界面 |
 
-## 工作方式
-
-```text
-Agent 请求
-  └─ Global 记忆 + 当前 Workspace 的 MEMORY.md
-       └─ Agent 按需搜索详细 Markdown
-
-已结束的 DSH Session
-  └─ 用户点击整理 / 加入串行队列
-       └─ 独立的整理 Agent 可多轮检查并提出来源 Workspace 记忆变化（Global 仅支持在设置页手动编辑或对话内显式修改）
-            └─ Host 校验证据、记忆归属和数据版本
-                 └─ MemoryStore 原子写入、保存结果记录并清理临时痕迹
-```
-
-模型只负责提出记忆变化；记忆归属、内容校验、版本检查和最终写入均由确定性的 Host 代码负责。
-
-## 界面
-
-Memory 会作为 DSH Settings 中的独立栏目出现：
-
-| 页面 | 用途 |
-|---|---|
-| 全局记忆 | 查看和编辑自动提供给所有 Workspace 的 `GLOBAL.md` |
-| 工作区记忆 | 浏览、创建、修改和删除当前项目的详细记忆；派生索引与单条记忆默认折叠为单行摘要，支持按需展开编辑及全部展开/折叠 |
-| 会话整理 | 按 Workspace 浏览稳定顶层 Session（自动排除子 Agent / 侧边会话，分叉会话保留并标记），支持点击排队串行整理、取消/清空排队、忽略/撤销忽略并查看最近结果 |
-| 设置 | 从 DSH 已激活的文本模型中选择整理模型，并按需开启 Debug 日志与「保留整理审计会话」（默认均关闭） |
-
-![dsh-memory 设置页面](docs/assets/memory-settings.png)
+---
 
 ## 安装
 
 ### 环境要求
 
-- 已安装 DeepSeek Harness `>=0.3.0-rc.1 <0.4.0-0`（Desktop 或 `dsh web`；v1.3.1 起不再兼容 DSH `0.2.x`）。
-- 从源码构建还需要 Node.js `^22.19.0 || >=24.0.0` 和 pnpm。
+- DeepSeek Harness `>=0.3.0-rc.1 <0.4.0-0`（Desktop 或 `dsh web`；不再兼容 `0.2.x`）
+- 如需从源码构建：Node.js `^22.19.0 || >=24.0.0` 与 `pnpm`
 
-### 安装本地打包的 `.tgz`（推荐）
-
-本 Fork 版本目前通过本地打包的 `.tgz` 分发（未发布至 npm）。获取 `sillht-dsh-memory-<version>.tgz` 后执行：
+### 通过 npm 安装（推荐）
 
 ```sh
 # DSH Desktop / 默认 profile
-dsh plugin add ./sillht-dsh-memory-1.3.3.tgz
+dsh plugin add @sillht/dsh-memory-lite
 
 # 如果使用 dsh web
-dsh plugin --profile web add ./sillht-dsh-memory-1.3.3.tgz
+dsh plugin --profile web add @sillht/dsh-memory-lite
 ```
 
-> 如果此前安装过旧版 `@hr98w/dsh-memory` 或旧版 `@sillht/dsh-memory`，请先移除旧版再安装新版。安装完成后请**完全重启** DSH Desktop 或 `dsh web`（仅刷新页面不会加载新的 Host 代码）。
+> **升级提示**：如果此前安装过上游 `@hr98w/dsh-memory` 或旧包名 `@sillht/dsh-memory`，请先卸载旧包再安装新包（**卸载插件不会删除 `~/.dsh/memory` 中的记忆文件**）。安装完成后请**完全退出并重启** DSH Desktop 或 `dsh web`。
 
-### 从源码安装
-
-克隆本仓库后，在仓库根目录执行：
+### 从本地 `.tgz` 或源码安装
 
 ```sh
+# 方式 A：安装离线 .tgz 包
+dsh plugin add ./sillht-dsh-memory-lite-1.4.0.tgz
+
+# 方式 B：从源码构建并安装
 pnpm install
 pnpm run build
 dsh plugin add .
-# 或用于 dsh web：dsh plugin --profile web add .
 ```
 
-如需打包成 `.tgz` 供离线安装，可运行 `pnpm pack`（会自动先执行 `pnpm run check`）。安装或更新后请完全重启 DSH Desktop / `dsh web`。
+---
 
 ## 开始使用
 
-先体验一次跨会话记忆：在测试 Workspace 中告诉 Agent：“记住，这个项目的发布检查代号是松果，每次发布前先提醒我检查回滚方案。”确认 `memory_update` 成功后，新建同一 Workspace 的 Session，问：“这个项目发布前有什么约定？”检查回答是否沿用了约定，并在“工作区记忆”中查看对应 Markdown。项目约定不要放入 Global。
+1. **指定会话整理模型**：确保在 DSH 的「模型」页面已激活至少一个文本模型，然后打开「设置 → 记忆 → 设置」，选择专门用于**后台「会话整理」**的模型供应商与模型 ID。（而在日常对话里直接让 Agent 记住某件事、触发 `memory_update` 工具时，使用的是你当前正在聊天的那个模型。）
+2. **管理全局记忆**：在「全局记忆」页填写你的跨项目通用偏好（如回复语言、代码风格约定），或在对话中直接要求 Agent 写入全局记忆。
+3. **体验跨会话记忆**：在某个工作区对话中告诉 Agent：“记住，这个项目的发布检查代号是松果。”确认 `memory_update` 写入成功后，新开同工作区会话追问，即可验证它已记住并在「工作区记忆」中查看对应 Markdown 文件。
+4. **整理历史会话**：在「会话整理」页选择可整理的会话点击「整理」（支持连续点击加入串行队列），整理完成后可在「工作区记忆」中查看或编辑生成的主题记录。
+   - **什么时候可以点击「整理」？** 只有当该会话的 Agent 实例已经从 DSH 内存中释放（不再处于活跃状态）时，状态才会从「正在运行」变为可整理。如果你刚结束一个对话、界面仍显示「正在运行」，说明 DSH 还在内存中保留着该会话，待其释放或**重启 DSH** 后即可点击整理。
 
-在线记忆使用当前 Agent 的模型；下面的独立模型设置只用于手动 Session 整理。
-
-1. 在 DSH 的 Models 页面配置并激活至少一个文本模型；API key 始终由 DSH 管理。
-2. 打开“设置 → 记忆 → 设置”，选择 Session 整理使用的模型。
-3. 在“全局记忆”保存跨项目偏好，在“工作区记忆”管理项目事实和约束。
-4. 在“会话整理”中选择一个已经结束且稳定的 Session，点击整理。
-5. 整理完成后检查结果；如需排错，可在设置页开启 Debug 后重新触发。
+---
 
 ## 数据与隐私
 
-默认数据布局：
+当前版本（v1.4.0）在 `$DSH_HOME/memory/` 下的真实目录结构如下（未设置 `DSH_HOME` 时自动解析为用户主目录下的 `.dsh/memory`）：
 
 ```text
 $DSH_HOME/memory/
-├── GLOBAL.md
-├── settings.yml
-├── consolidator-workspace/             # 审计模式专属 cwd（仅开启「保留整理审计会话」时按需创建，默认无痕模式不创建）
-├── debug/<review-id>/attempt-<n>.jsonl # 仅在用户开启 Debug 后写入
-├── reviews/<review-id>.md
+├── GLOBAL.md                             # 全局记忆（自动注入所有新会话）
+├── settings.yml                          # 插件设置（整理模型、Debug 与审计开关）
+├── reviews/
+│   ├── review-<hash>.md                  # 单次会话整理的精简回执
+│   └── in-chat-markers.json              # 对话内触发 memory_update 的覆盖标记
+├── debug/<review-id>/attempt-<n>.jsonl   # 仅在手动开启 Debug 日志后写入（不含对话正文）
+├── consolidator-workspace/               # 仅在手动开启「保留整理审计会话」时按需创建
 └── workspaces/<workspace-key>/
-    ├── MEMORY.md                        # 自动生成的索引
-    └── <memory-name>.md                 # 权威详细记忆
+    ├── .workspace.json                   # 保存工作区原始显示名（支持中文与特殊字符）
+    ├── MEMORY.md                         # 自动派生的工作区索引（可随时重建）
+    └── <memory-name>.md                  # 权威主题记忆文件
 ```
 
-- Web 管理页面只在本机访问时启用；`/memory` 通道沿用 DSH Connection 的 Host/Origin 与 browser-auth 准入（默认只接受 loopback）；
-- Web 的记忆写入请求不会提交记忆根目录、绝对路径、cwd 或内部 Workspace key；页面顶部仅为本机诊断显示 Host 返回的记忆根目录；
-- 默认开启无痕整理，直接走 DSH 原生 `ctx.llm.prepareCall()`，零临时会话、零侧栏「未分组」、零 `session_projcache` / shadow 垃圾；仅在主动勾选「保留整理审计会话」时才会创建并挂接到 `Memory Consolidation` 工作区；
-- 「对话内已整理」仅在最后一次成功的工作区 `memory_update` 之后无新用户消息时自动标记，且 UI 保留「重新整理」入口；整理遇到内容过长、超时或模型调用失败时，持久化展示醒目状态徽章与操作指引；
-- Debug 默认关闭，不记录对话证据、记忆正文、模型提议正文或 API key；
-- `MEMORY.md` 是可重建索引，详细 Markdown 文件才是 Workspace 权威数据。
+- **本机访问边界**：设置页管理界面与 `/memory` RPC 通道沿用 DSH Connection 的本机 loopback 准入机制，API Key 始终由 DSH 托管，不经插件保存。
+- **默认无痕运行**：后台整理默认通过 DSH 原生 `ctx.llm.prepareCall()` 直接在内存中调用你指定的模型，不会新建临时会话，也不会产生 `consolidator-workspace/`、侧栏「未分组」或投影缓存残留。
+- **数据流向透明**：“本地优先”指权威记忆保存在本机 Markdown 文件，并不代表模型推理离线。正常对话会将当前可见记忆发送给当前会话模型；手动会话整理会将筛选后的对话内容与当前工作区记忆发送给你在设置页指定的整理模型服务商。
+- **日志脱敏与并发**：Debug 日志默认关闭，开启后也只记录脱敏阶段与错误链，不记录对话正文或凭据。请保持同一 `$DSH_HOME` 目录仅由一个 DSH 进程写入；安全问题请参见 [SECURITY.md](SECURITY.md)。
 
-当前并发保护限于同一个 MemoryStore 实例。请让一个 DSH 进程负责同一 `$DSH_HOME` 的记忆写入；多个独立进程共享目录并发写入仍可能覆盖彼此的修改。
-
-“本地优先”指权威记忆保存在本机，并不表示所有模型处理都离线完成。正常 Agent 请求会把当前可见的记忆上下文发送给该 Agent 使用的模型；手动 Session 整理会把筛选后的对话内容、Global 记忆和当前 Workspace 记忆发送给设置页选择的模型服务商。请根据所用服务商的隐私政策决定是否启用相关功能。
-
-安全问题请查看 [SECURITY.md](SECURITY.md)。
-
-## 开发与验证
-
-```sh
-pnpm run typecheck
-pnpm run test
-pnpm run build
-pnpm run check
-```
-
-提交代码前运行 `pnpm run check`。不同改动对应的人工验证方式见 [docs/development.md](docs/development.md)。贡献流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+---
 
 ## 文档
 
-- [更新日志](CHANGELOG.md)：基于上游 v0.1.5 以来各版本（v1.0.0 ~ v1.3.3）的完整改动说明与学习参考；
-- [架构](docs/architecture.md)：已实现组件和 Host/Browser 请求流；
-- [设计](docs/design.md)：稳定产品规则与第一版边界；
-- [Session 整理设计](docs/session-consolidation.md)：完整流程、状态机和数据契约；
-- [路线图](docs/roadmap.md)：已完成里程碑与后续方向；
-- [开发指南](docs/development.md)：命令、验证矩阵和发布步骤；
-- [LoCoMo-10 评测](benchmark/locomo/README.md)：隔离运行、Judge、Score 与成本统计；
-- [决策记录](docs/decisions/implemented/)：非平凡架构、行为和协议选择。
+- [更新日志](CHANGELOG.md)：各版本完整改动记录
+- [架构说明](docs/architecture.md)：组件划分与 Host / Browser 请求流
+- [设计文档](docs/design.md)：稳定产品规则与边界
+- [Session 整理设计](docs/session-consolidation.md)：整理流程、状态机与数据契约
+- [路线图](docs/roadmap.md)：已完成里程碑与后续方向
+- [开发指南](docs/development.md)：本地检查命令、验证矩阵与发版步骤
+- [决策记录](docs/decisions/implemented/)：关键架构与交互决策记录
 
-## License
+---
 
-[MIT](LICENSE) © 2026 hr98w（Fork & enhancements by sillht）
+## 开源协议
+
+本项目基于 **MIT License** 开源（详见 [LICENSE](LICENSE)）：
+
+- 上游原项目：[`hr98w/dsh-memory`](https://github.com/hr98w/dsh-memory) — `Copyright (c) 2026 hr98w`（MIT License）
+- 本项目二次开发与维护：[`sillht/dsh-memory-lite`](https://github.com/sillht/dsh-memory-lite) — `Copyright (c) 2026 sillht`（MIT License）
+
+欢迎自由使用、修改与再分发，请按 MIT 协议要求保留上述版权声明与许可证文件。

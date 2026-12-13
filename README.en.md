@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="docs/assets/dsh-memory-logo.png" alt="dsh-memory logo" width="180" />
+  <img src="docs/assets/dsh-memory-lite-logo.svg" alt="DSH Memory Lite logo" width="112" />
 </p>
 
-<h1 align="center">@sillht/dsh-memory</h1>
+<h1 align="center">DSH Memory Lite</h1>
 
 <p align="center">
-  Claude Code-inspired Auto Memory meets Codex-inspired Session consolidation, bringing simple, transparent, and context-efficient long-term memory to DeepSeek Harness.
+  <code>@sillht/dsh-memory-lite</code> — A lightweight, transparent, local-Markdown memory plugin for DeepSeek Harness.
 </p>
 
 <p align="center">
@@ -13,186 +13,132 @@
 </p>
 
 <p align="center">
-  <img src="https://badgen.net/badge/version/1.3.3/blue" alt="version 1.3.3" />
-  <img src="https://badgen.net/badge/license/MIT/green" alt="MIT license" />
-  <img src="https://badgen.net/badge/format/DSH%20bundle/8257D0" alt="DSH bundle" />
+  <img src="https://badgen.net/badge/version/1.4.0/2563EB" alt="version 1.4.0" />
+  <img src="https://badgen.net/badge/DSH/%3E%3D0.3.0-rc.1/3B82F6" alt="DSH >=0.3.0-rc.1" />
+  <img src="https://badgen.net/badge/license/MIT/10B981" alt="MIT license" />
 </p>
 
 <div align="center">
 
-[Design inspiration](#design-inspiration-claude-code--codex) · [Capabilities](#core-capabilities) · [Installation](#installation) · [Getting started](#getting-started) · [Evaluation](#evaluation) · [Data and privacy](#data-and-privacy) · [Documentation](#documentation)
+[Inspiration](#inspiration) · [Features](#features) · [Install](#install) · [Quick Start](#quick-start) · [Data & Privacy](#data--privacy) · [Docs](#docs)
 
 </div>
 
-> **Fork Notice**: This repository is a personal enhanced fork of [`hr98w/dsh-memory`](https://github.com/hr98w/dsh-memory) (v0.1.5), published as `@sillht/dsh-memory` (currently **v1.3.3**, requiring DSH `>=0.3.0-rc.1 <0.4.0-0`). Key enhancements include **DSH `--dsw-alias-*` theme-native single-column Settings UI**, **DSH 0.3.0 compatibility with non-top-level session filtering (excluding subagent/side chats & badging forked sessions)**, **collapsible Workspace memory records with expand/collapse-all**, **Windows default path & original non-ASCII workspace name preservation**, **click-to-queue serial consolidation**, **stealth consolidation by default (zero temp session/cache residue)**, and **resilience hardening**. See [CHANGELOG.md](CHANGELOG.md) for full details (maintained primarily in Chinese alongside [README.md](README.md)).
+> **Fork & Benchmark Notice**: This project is forked from [`hr98w/dsh-memory`](https://github.com/hr98w/dsh-memory) (v0.1.5, MIT License) and renamed to **DSH Memory Lite**. Special thanks to the original author [`hr98w`](https://github.com/hr98w) for the foundational design (the upstream repo includes a LoCoMo-10 benchmark and [interactive report](https://hr98w.github.io/dsh-memory/)). This fork has been heavily customized for personal workflows—including UI redesign, stealth consolidation, UX flows, and consolidation prompt refactoring—and has not re-run the benchmark.
 
-## Memory that carries forward
+---
 
-Once a Session ends, an Agent can easily lose user preferences, project constraints, and lessons that were already verified. `dsh-memory` keeps this long-term information in readable Markdown files on the user's machine. Later requests receive only Global memory and the current Workspace index.
+## Inspiration
 
-It does not require an external memory database or dedicated memory service, nor does it put every historical conversation back into context. The Agent sees a small index first and uses DSH's existing file tools to open only the relevant detailed memories.
+**DSH Memory Lite** combines two simple, proven patterns from modern Coding Agents into a lightweight, human-readable file memory plugin:
 
-## Evaluation
+- **Inspired by [Claude Code](https://code.claude.com/docs/en/memory)**: Keep a compact `MEMORY.md` index per workspace while storing detailed notes in individual Markdown files that the Agent reads on demand.
+- **Inspired by [Codex](https://learn.chatgpt.com/docs/customization/memories)**: Distill reusable project facts and lessons from finished, stable sessions into the corresponding workspace.
 
-The repository includes a [LoCoMo-10 benchmark](benchmark/locomo/README.md) isolated from the published plugin code. It compares plain DSH, online memory only, and online memory plus Session consolidation. The benchmark guide provides copyable commands, environment variables, Judge, and Score steps for `conv-26` or all 10 samples, together with a self-contained [interactive results report](https://hr98w.github.io/dsh-memory/).
+**Scope & Non-Goals**:
+- Built strictly as **lightweight local-file memory**—no vector database, no knowledge graph, and no external service dependencies.
+- Consolidates top-level sessions (including forked sessions) only; automatically excludes `subagent` and `side` sessions.
+- **Background consolidation never mutates `GLOBAL.md`**: Global memory is injected into every new session and rarely changes; re-evaluating it on every consolidation wastes tokens and risks corrupting core preferences. `GLOBAL.md` can only be edited manually in Settings or updated explicitly when you ask the Agent to call `memory_update` in chat.
 
-![LoCoMo-10 accuracy across three modes](docs/assets/locomo10-accuracy.svg)
+---
 
-In the retained results, Baseline scored 2.60%, Memory scored 73.05%, and Memory + Consolidate scored 77.60%. See the interactive report for complete results, experiment limitations, and per-question answers.
-
-Baseline receives no conversation history; both memory modes read history to form memories first. Each mode has one complete result set, not an average of repeated independent experiments. This is not a comparison against full-context answering or other memory systems. The [experiment retrospective](docs/locomo-retrospective.md) covers the setup, observations, and limitations (in Chinese).
-
-## Design inspiration: Claude Code × Codex
-
-Instead of introducing a vector database or a separate memory service, `dsh-memory` combines two simple mechanisms already used by coding agents:
-
-| Inspiration | Borrowed idea | dsh-memory implementation |
-|---|---|---|
-| [Claude Code](https://code.claude.com/docs/en/memory) | Use a concise `MEMORY.md` as an index and let the Agent read detailed Markdown on demand | Automatically provide Global memory and the current Workspace index, then progressively disclose details through DSH file tools |
-| [Codex](https://learn.chatgpt.com/docs/customization/memories) | Extract and consolidate reusable memory from eligible historical Sessions | Select finished, stable DSH Sessions and let a dedicated, constrained consolidation Agent propose memory changes |
-
-`dsh-memory` brings these ideas together: memories are layered in Markdown and disclosed on demand, while reusable information is continually distilled from historical Sessions.
-
-## Core capabilities
+## Features
 
 | Capability | Description |
 |---|---|
-| Local Markdown | Authoritative memory lives under `$DSH_HOME/memory` (defaults to the OS home directory when `DSH_HOME` is unset, compatible with Windows Desktop and Web) and can be read or backed up directly |
-| Global / Workspace isolation | Global stores cross-project preferences; project facts stay in the current Workspace |
-| Claude Code-style progressive disclosure | Global memory and the current Workspace index are provided first; detailed Markdown is opened only when relevant |
-| Safe writes & resilience | The Agent and Web UI share the same write path and refuse to overwrite concurrent changes; corrupted settings/receipts and missing session files degrade gracefully without crashing |
-| Codex-style queued consolidation | Selects finished, stable historical Sessions with **click-to-queue serial execution** (cancel/clear queue anytime; continues running after closing Settings); updates source-Workspace memory only (Global is edited manually in Settings or updated via explicit in-chat `memory_update`) and auto-retries once on malformed tool JSON |
-| Stealth consolidation by default | Consolidation defaults to calling DSH's native `ctx.llm.prepareCall()` directly in memory—creating zero temporary Sessions, zero `consolidator-workspace` directory, zero sidebar "Ungrouped" flicker, and zero `session_projcache` residue (while still using your chosen model in Settings); an opt-in "Keep consolidation audit sessions" toggle is available in Settings |
-| Observability | Every review keeps a compact result record; optional Debug logs capture resolved paths, stages, and error chains without copying conversation bodies or credentials |
-| Bilingual UI | The Memory pages follow the Chinese or English locale selected by DSH Web / Desktop |
+| Local Markdown Storage | Authoritative memory lives as plain, inspectable Markdown files under `$DSH_HOME/memory/` |
+| Global / Workspace Isolation | `GLOBAL.md` holds cross-project preferences; project facts stay isolated per workspace |
+| Progressive Disclosure | Only `GLOBAL.md` and the current workspace's `MEMORY.md` index are injected; detailed files are read on demand |
+| Stealth Consolidation by Default | Calls DSH's native `ctx.llm.prepareCall()` in memory using your chosen consolidation model—zero temporary sessions, zero sidebar "Ungrouped" residue, and zero projection-cache clutter (optional audit session mode available in Settings) |
+| Serial Queue & Clear Failure UX | Queue multiple sessions sequentially even after closing Settings; accurate "in-chat consolidated" detection; persistent badges and guidance for oversized, timed-out, or failed runs |
+| Theme-Aware Minimal Settings UI | Uses official DSH CSS theme tokens (adapts to light/dark and DSH theme plugins), collapsed-by-default workspace records, and full Chinese/English localization |
 
-## How it works
+---
 
-```text
-Agent request
-  └─ Global memory + current Workspace MEMORY.md
-       └─ Agent searches detailed Markdown on demand
-
-Finished DSH Session
-  └─ User clicks consolidate / enqueues for serial processing
-       └─ Dedicated consolidation Agent can iteratively review and propose source-Workspace memory changes (Global is edited manually in Settings or updated via explicit in-chat calls)
-            └─ Host validates evidence, memory scope, and data versions
-                 └─ MemoryStore writes atomically, records the result, and cleans up ephemeral traces
-```
-
-The model only proposes memory changes. Deterministic Host code owns memory scope resolution, content validation, version checks, and the final write.
-
-## Interface
-
-Memory appears as a dedicated section in DSH Settings:
-
-| Page | Purpose |
-|---|---|
-| Global Memory | Read and edit `GLOBAL.md`, which is available across Workspaces |
-| Workspace Memory | Browse, create, update, and delete project-specific memories; the derived index and each record card collapse to a compact summary by default with on-demand expansion and expand/collapse-all |
-| Session Consolidation | Browse stable top-level Sessions by Workspace (automatically excludes subagent/side sessions and badges forked sessions), click to queue serial reviews, cancel/clear queued items, ignore/unignore, and inspect the latest result |
-| Settings | Select an active DSH text model for consolidation and optionally enable Debug logs or "Keep consolidation audit sessions" (both off by default) |
-
-![dsh-memory Settings page](docs/assets/memory-settings.png)
-
-## Installation
+## Install
 
 ### Requirements
 
-- DeepSeek Harness `>=0.3.0-rc.1 <0.4.0-0` installed (Desktop or `dsh web`; DSH `0.2.x` is no longer supported since v1.3.1).
-- Building from source also requires Node.js `^22.19.0 || >=24.0.0` and pnpm.
+- DeepSeek Harness `>=0.3.0-rc.1 <0.4.0-0` (Desktop or `dsh web`; `0.2.x` is no longer supported)
+- Building from source requires Node.js `^22.19.0 || >=24.0.0` and `pnpm`
 
-### Install from a local `.tgz` package (Recommended)
-
-This fork is currently distributed as a local `.tgz` package (not published to npm). Once you have `sillht-dsh-memory-<version>.tgz`, run:
+### Install from npm (Recommended)
 
 ```sh
 # DSH Desktop / default profile
-dsh plugin add ./sillht-dsh-memory-1.3.3.tgz
+dsh plugin add @sillht/dsh-memory-lite
 
-# Or for dsh web
-dsh plugin --profile web add ./sillht-dsh-memory-1.3.3.tgz
+# For dsh web
+dsh plugin --profile web add @sillht/dsh-memory-lite
 ```
 
-> If you previously installed `@hr98w/dsh-memory` or an older `@sillht/dsh-memory`, remove it before installing the new package. Fully restart DSH Desktop or `dsh web` after installation; refreshing the page alone does not reload Host code.
+> **Upgrade note**: If you previously installed `@hr98w/dsh-memory` or `@sillht/dsh-memory`, remove the old package before installing `@sillht/dsh-memory-lite` (**uninstalling the plugin never deletes files in `~/.dsh/memory`**). Fully quit and restart DSH Desktop or `dsh web` afterward.
 
-### Install from source
-
-After cloning this repository, run these commands from its root:
+### Install from `.tgz` or Source
 
 ```sh
+# Option A: offline tarball
+dsh plugin add ./sillht-dsh-memory-lite-1.4.0.tgz
+
+# Option B: build from source
 pnpm install
 pnpm run build
 dsh plugin add .
-# Or for dsh web: dsh plugin --profile web add .
 ```
 
-To build a distributable `.tgz` archive, run `pnpm pack` (which runs `pnpm run check` automatically). Fully restart DSH Desktop or `dsh web` after installing or updating.
+---
 
-## Getting started
+## Quick Start
 
-Try cross-session memory in a test Workspace: tell the Agent, “Remember: this project's release checklist is called Pinecone. Before each release, remind me to check the rollback plan.” After `memory_update` succeeds, start a new Session in the same Workspace and ask, “What are this project's release conventions?” Check the answer and the Markdown record under Workspace Memory. Keep this project-specific convention out of Global.
+1. **Choose a consolidation model**: Activate at least one text model in DSH Models, then open **Settings → Memory → Settings** to pick the provider and model ID dedicated to background **Session Consolidation**. (In-chat `memory_update` calls always use the active chat session's model.)
+2. **Edit global preferences**: Update `GLOBAL.md` in the **Global** tab or ask the Agent in chat to write a global preference.
+3. **Verify cross-session memory**: Tell the Agent in a workspace chat to remember a project convention, confirm `memory_update` succeeds, then open a new session in the same workspace and ask about it.
+4. **Consolidate past sessions**: Open the **Sessions** tab and click **Consolidate** (multiple clicks queue sequentially).
+   - **When is a session ready to consolidate?** A session switches from *Running* to *Eligible* once its Agent instance is no longer loaded in DSH memory. If a recently finished chat still shows as *Running*, wait for DSH to release it or **restart DSH**.
 
-Online memory uses the current Agent's model; the separate model setting below is only for manual Session consolidation.
+---
 
-1. Configure and activate at least one text model in DSH Models. API keys remain under DSH ownership.
-2. Open Settings → Memory → Settings and select the provider/model used for Session consolidation.
-3. Use Global Memory for cross-project preferences and Workspace Memory for project facts and constraints.
-4. Select a finished, stable Session under Session Consolidation and start a review.
-5. Inspect the result. If troubleshooting is necessary, enable Debug in Settings before running another attempt.
+## Data & Privacy
 
-## Data and privacy
-
-Default layout:
+Actual layout under `$DSH_HOME/memory/` (defaults to `~/.dsh/memory` when `DSH_HOME` is unset):
 
 ```text
 $DSH_HOME/memory/
-├── GLOBAL.md
-├── settings.yml
-├── consolidator-workspace/             # dedicated cwd for audit mode only (created on demand when persistWorkerSessions is enabled)
-├── debug/<review-id>/attempt-<n>.jsonl # written only when Debug is enabled
-├── reviews/<review-id>.md
+├── GLOBAL.md                             # Global memory (injected into all new sessions)
+├── settings.yml                          # Plugin settings (consolidation model, Debug & audit toggles)
+├── reviews/
+│   ├── review-<hash>.md                  # Compact consolidation receipt per review
+│   └── in-chat-markers.json              # In-chat memory_update coverage markers
+├── debug/<review-id>/attempt-<n>.jsonl   # Written only when Debug logging is enabled (no chat text)
+├── consolidator-workspace/               # Created only when "Persist audit sessions" is enabled
 └── workspaces/<workspace-key>/
-    ├── MEMORY.md                        # generated index
-    └── <memory-name>.md                 # authoritative detailed memory
+    ├── .workspace.json                   # Original workspace display name
+    ├── MEMORY.md                         # Derived workspace index (rebuildable)
+    └── <memory-name>.md                  # Authoritative topic memory file
 ```
 
-- Web management is enabled only when the page is served from the local machine; the `/memory` channel uses the DSH Connection Host/Origin and browser-auth fence (loopback by default);
-- Web memory-write requests never submit a memory root, absolute path, cwd, or internal Workspace key; the header shows the Host-reported local memory root for diagnostics only;
-- Stealth consolidation is enabled by default: no `Memory Consolidation` workspace is created in the sidebar, and no temporary worker sessions or shadow/cache files are left behind unless you explicitly enable "Keep consolidation audit sessions";
-- Debug is off by default and does not record conversation evidence, memory/model proposal bodies, or API keys;
-- `MEMORY.md` is a rebuildable index; detailed Markdown files are authoritative Workspace data.
+- **Localhost boundary**: The Settings UI and `/memory` RPC channel inherit DSH Connection's loopback-only access rules; API keys remain managed by DSH.
+- **Stealth by default**: Background consolidation runs directly via `ctx.llm.prepareCall()` without spawning temporary sessions or leaving `consolidator-workspace/` / sidebar residue.
+- **Data flow**: "Local-first" means authoritative memory is stored on disk, not that inference is offline. Active chats send visible memory context to your chat model, and manual consolidation sends filtered session evidence and workspace memory to your selected consolidation model provider.
+- **Sanitized logs & concurrency**: Debug logging is off by default and excludes conversation/memory bodies and credentials. Keep a single DSH process writing to a given `$DSH_HOME`; see [SECURITY.md](SECURITY.md) for security reporting.
 
-Concurrency protection currently applies within one MemoryStore instance. Use one DSH writer process per `$DSH_HOME`; independent processes writing concurrently to the same directory can still overwrite each other's changes.
+---
 
-“Local-first” means that authoritative memory is stored locally; it does not mean that every model operation runs offline. Normal Agent requests send the visible memory context to that Agent's model. Manual Session consolidation sends filtered conversation content, Global memory, and current Workspace memories to the model provider selected in Settings. Enable these features only when the provider's privacy policy is appropriate for your data.
+## Docs
 
-See [SECURITY.md](SECURITY.md) for vulnerability reporting.
+- [Changelog](CHANGELOG.md): Full version history and changes
+- [Architecture](docs/architecture.md): Implemented components and Host/Browser flows
+- [Design](docs/design.md): Product rules and scope boundaries
+- [Session Consolidation](docs/session-consolidation.md): State machine, contracts, and recovery
+- [Roadmap](docs/roadmap.md): Completed milestones and future ideas
+- [Development Guide](docs/development.md): Checks, verification matrix, and release steps
+- [Decision Records](docs/decisions/implemented/): Key architecture and UX decisions
 
-## Development and verification
-
-```sh
-pnpm run typecheck
-pnpm run test
-pnpm run build
-pnpm run check
-```
-
-Run `pnpm run check` before submitting code. See [docs/development.md](docs/development.md) for the verification matrix and manual checks, and [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow.
-
-## Documentation
-
-- [Changelog](CHANGELOG.md): complete version history (v1.0.0 – v1.3.3) and detailed changes since upstream v0.1.5 (in Chinese);
-- [Architecture](docs/architecture.md): implemented components and Host/Browser request flows;
-- [Design](docs/design.md): stable product rules and v0.1 boundaries;
-- [Session consolidation](docs/session-consolidation.md): full flow, state machine, and data contracts;
-- [Roadmap](docs/roadmap.md): completed milestones and future directions;
-- [Development](docs/development.md): commands, verification matrix, and release procedure;
-- [LoCoMo-10 benchmark](benchmark/locomo/README.md): isolated runs, Judge, Score, and cost reporting;
-- [Decision records](docs/decisions/implemented/): non-trivial architecture, behavior, and protocol decisions.
-
-The detailed engineering documents are currently maintained in Chinese. Contributions improving their English accessibility are welcome.
+---
 
 ## License
 
-[MIT](LICENSE) © 2026 hr98w (Fork & enhancements by sillht)
+Released under the **MIT License** (see [LICENSE](LICENSE)):
+
+- Upstream project: [`hr98w/dsh-memory`](https://github.com/hr98w/dsh-memory) — `Copyright (c) 2026 hr98w` (MIT License)
+- Fork & enhancements: [`sillht/dsh-memory-lite`](https://github.com/sillht/dsh-memory-lite) — `Copyright (c) 2026 sillht` (MIT License)

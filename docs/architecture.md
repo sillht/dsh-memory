@@ -1,6 +1,6 @@
 # Architecture
 
-本文只描述 `dsh-memory` 已经实现的代码结构和请求流。稳定产品规则见 [design.md](design.md)，未实现工作见 [roadmap.md](roadmap.md)。
+本文只描述 **DSH Memory Lite**（`@sillht/dsh-memory-lite`）已经实现的代码结构和请求流。稳定产品规则见 [design.md](design.md)，未实现工作见 [roadmap.md](roadmap.md)。
 
 ## 组件图
 
@@ -10,13 +10,12 @@ Agent step                         Web Browser
     │ Prompt context / memory_update    │ Connection RPC /memory
     ▼                                   ▼
 ┌──────────────────────────────────────────────────┐
-│ Host Cordis plugin: @sillht/dsh-memory           │
+│ Host Cordis plugin: @sillht/dsh-memory-lite      │
 │                                                  │
 │ Prompt + Tool ────────────────► MemoryStore      │
 │ Session catalog ──────────────► SessionPersistence│
-│ Consolidation runner ─► worker Agent             │
-│          │              ├─► stealth cleanup      │
-│          │              └─► optional audit WS    │
+│ Consolidation runner ─► direct ctx.llm (stealth) │
+│          │              └─► optional audit Agent │
 │          ├─► receipts/debug                      │
 │          └─► MemoryStore CAS                     │
 └───────────────────────┬──────────────────────────┘
@@ -50,7 +49,7 @@ Agent step                         Web Browser
 | `src/consolidation-replay.ts` | 从持久化 worker Session 的逻辑事件重建并重新校验 proposal plan（兼容 DSH v4 与旧版 plugin source 格式） |
 | `src/consolidation-runner.ts` | M3 手动整理编排；串联 prepare、多轮 worker、`MALFORMED_RESPONSE` 自动重试 1 次、失败 receipt、replay/无痕恢复、skip/unskip 与 commit |
 | `src/client/MemorySection.tsx` | 响应式全局记忆、工作区记忆（横向胶囊切换、派生索引抽屉、单条记录默认折叠与右置 SVG 箭头）、会话整理（含分叉标签）与设置界面；内部 revision 不直接展示 |
-| `src/client/styles.ts` | 绑定 DSH 官方 `--dsw-alias-*` / `--dsw-radius-*` 主题变量的局部样式表注入，自动随 Everforest / 浅色 / 深色主题联动 |
+| `src/client/styles.ts` | 绑定 DSH 官方 `--dsw-alias-*` / `--dsw-radius-*` 主题变量的局部样式表注入，自动随浅色 / 深色及各类 DSH 主题插件联动 |
 | `src/client/locales.ts` | Memory 设置页完整的 `zh` / `en` 文案字典 |
 | `cordis.patch.yml` | Bundle patch；插入 `dsh-memory` row，并为标准 Web Connection 补充 HTTP 路由注册依赖 |
 
@@ -162,8 +161,7 @@ runner 在 prepare 新 revision 前扫描受控的 `reviews/review-*.md`，按 s
 
 ## 当前缺口
 
-- worker 的真实 DSH 组装回放验证；
-- 发布前真实界面 GIF；
+- 跨进程文件写锁与并发读取协调；
 - 自动整理、访问记录与淘汰。
 
 实现顺序和验收条件见 [roadmap.md](roadmap.md)。这些能力必须复用现有 `MemoryStore`，不能从 UI、工具或 worker 绕过校验与 revision。

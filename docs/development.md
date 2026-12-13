@@ -26,7 +26,7 @@ pnpm run build
 | MemoryStore | 相关 Store 测试 + typecheck |
 | RPC protocol | protocol 测试中的合法与非法 wire value + typecheck |
 | Host wiring | plugin 测试；涉及模型可见内容时补 assembled replay/snapshot |
-| Browser UI | client build + 真实安装页面；发布前提供截图或 GIF |
+| Browser UI | client build + 真实安装页面人工验证 |
 | package/Bundle | `pnpm run check` + `npm pack --dry-run` + 隔离 profile 安装冒烟 |
 
 迭代时运行最窄证据；交付代码前运行一次 `pnpm run check`。只报告实际执行过的命令。
@@ -58,17 +58,17 @@ node scripts/check-memory-rpc.mjs /absolute/path/to/deepseek-harness
 
 ```sh
 pnpm run build
-dsh plugin --profile web add /absolute/path/to/dsh-memory
+dsh plugin --profile web add /absolute/path/to/dsh-memory-lite
 dsh --profile web --dump-config
 dsh web --no-open
 ```
 
 确认：
 
-1. dump config 包含 `id: dsh-memory`，且 `connection` row 的 `inject` 同时包含 `webStartup` 与 `webServer`；
+1. dump config 包含 `id: dsh-memory`（包名 `@sillht/dsh-memory-lite`），且 `connection` row 的 `inject` 同时包含 `webStartup` 与 `webServer`；
 2. Web boot 打印访问 URL，且没有 `startup failed`、`plugin tree failed to load` 或 missing-service 列表；
-3. `__DSH_BOOT__` 包含 `@sillht/dsh-memory` Client；
-4. 启动页插件清单中的 `/plugins/@sillht/dsh-memory/client.js?rev=...` 返回 Browser bundle，而不是 SPA fallback；
+3. `__DSH_BOOT__` 包含 `@sillht/dsh-memory-lite` Client；
+4. 启动页插件清单中的 `/plugins/@sillht/dsh-memory-lite/client.js?rev=...` 返回 Browser bundle，而不是 SPA fallback；
 5. Settings 导航出现 Memory，页面显示“已启用”和根目录，而不是 `transport failure ... HTTP 405`；
 6. Global 保存后 revision 变化，旧页面保存得到 conflict；
 7. Headless 不包含 `connection` 时仍能加载 Prompt 和 Tool。
@@ -78,7 +78,7 @@ dsh web --no-open
 1. 在 DSH Models 页面配置并激活至少一个文本模型，然后重启 Web；
 2. 打开 Settings → Memory → 设置，确认列表与 DSH Models 页面一致，保存一个 route 后刷新仍保持选择；
 3. 确认“记录详细调试日志”默认关闭；关闭时触发一次整理不会创建新的 debug 文件，开启并保存后新 attempt 会写入日志；
-4. 在“会话整理”左栏切换两个 Workspace，确认右侧只显示所选 Workspace 的 Session；同名 Workspace 不合并，无归属 Session 仍可从“未归属”查看；
+4. 在“会话整理”顶部横向工作区胶囊条切换两个 Workspace，确认下方列表只显示所选 Workspace 的 Session；同名 Workspace 不合并，无归属 Session 仍可从“未归属”查看；
 5. 确认已有 DSH 标题作为主标题显示，无标题 Session 显示本地化占位，Session id 仍作为次要信息；
 6. 选择“可以整理”的 Session 并触发整理；当前 revision 成功返回“已更新记忆”或“没有发现新的长期记忆”后，确认徽标变为“已整理”且按钮禁用；失败结果仍可重试，Session 新增对话后仍可再次整理；
 7. 开启 Debug 后若整理失败，复制页面显示的真实绝对 Debug 路径（`<memoryRoot>/debug/<review-id>/attempt-<n>.jsonl`），按 `stage` 从后往前查看错误的 `name`、`message`、`code`、`cause` 和 `stack`；
@@ -100,22 +100,19 @@ Host entry 受 Node ESM module cache 影响，修改后必须重启 Web。Client
 
 ## 发布与分发
 
-### 本地 `.tgz` 打包分发（当前 Fork 默认方式）
+### npm 公开包发布（推荐）
 
-`@sillht/dsh-memory` 当前采用 **Issue → 分支 → `pnpm run check` → PR (`Closes #N`) → Merge → 本地打包** 的流程：
+`@sillht/dsh-memory-lite` 采用 **Issue → 分支 → `pnpm run check` → PR (`Closes #N`) → Merge → Tag / Release → npm 发布** 流程：
 
 ```sh
 pnpm run check
-pnpm pack
+npm pack --dry-run
+npm publish --registry=https://registry.npmjs.org/
 ```
 
-`pnpm pack` 会自动执行 `prepack`（即 `pnpm run check`），生成 `sillht-dsh-memory-<version>.tgz`。安装方式见根目录 [README.md](../README.md#安装本地打包的-tgz推荐)，安装后需完全重启 DSH Desktop / `dsh web`。
+如需离线 `.tgz` 打包，可运行 `pnpm pack`（会自动先执行 `prepack` 即 `pnpm run check`），生成 `sillht-dsh-memory-lite-<version>.tgz`。安装方式见根目录 [README.md](../README.md#安装)，安装或升级后需完全重启 DSH Desktop / `dsh web`。
 
-### npm Trusted Publishing（上游可选参考）
-
-`.github/workflows/ci.yml` 会在 pull request 和 `main` 更新时运行 `pnpm run check`。如果未来需要将本 Fork 发布到 npm，可参考 `.github/workflows/publish.yml` 配置 OIDC Trusted Publishing（需将包名与仓库归属对应为 `@sillht/dsh-memory` / `sillht/dsh-memory`），推送与 `package.json#version` 一致的 `v*` tag 即可触发。
-
-未被明确要求时，不执行 publish、push 或创建远程仓库。
+未被明确要求时，不自动执行 `npm publish`、强制推送或破坏性操作。
 
 ## 变更纪律
 
