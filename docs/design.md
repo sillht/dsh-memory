@@ -178,7 +178,7 @@ Memory 是 DSH Settings 中独立 section，包含：
 
 页面顶部另有只读状态摘要，展示启用状态、工作区数量与全局记忆估算 token（本机记忆目录路径在「设置」页展示并支持一键复制）；错误与最近操作结果在当前页面就地显示。
 
-Browser 与 Host 是两个 Cordis tree。Browser 只能通过 `/memory` Connection RPC 使用受校验的业务值（页面在非 loopback 访问时禁用 Memory 操作），不能直接访问 Host `ctx`、文件系统、`MemoryStore` 或 `SessionPersistence`。
+Browser 与 Host 是两个 Cordis tree。Browser 只能通过 `/memory` Connection RPC 使用受校验的业务值（支持本机与已认证的云端远程访问，Host 在收到 `peer` 元数据时校验 `owner` 身份），不能直接访问 Host `ctx`、文件系统、`MemoryStore` 或 `SessionPersistence`。
 
 目标 endpoint：
 

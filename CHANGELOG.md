@@ -8,7 +8,7 @@
 
 ## 一、与原版 `hr98w/dsh-memory` 的核心差异总览
 
-| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory-lite` (v1.5.0) |
+| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory-lite` (v1.5.1) |
 | --- | --- | --- |
 | **全局记忆安全** | 离线会话整理可以修改 `GLOBAL.md`（容易把单项目细节污染到全局） | **三层物理锁死**（提示词 + 工具 Schema + Host 校验），离线整理只改当前工作区，全局记忆仅支持在插件设置页手动编辑，或对话中由用户明确指令触发 `memory_update` 修改 |
 | **提示词结构** | 英文提示词，底层协议与偏好混写 | **双层解耦中文提示词**：底层协议（勿改）与用户偏好（可自由调整）分离，中文优先并强调沉淀踩坑经验 |
@@ -21,6 +21,20 @@
 ---
 
 ## 二、版本详细变更记录
+
+### [1.5.1] - 2026-12-15（支持云端远程访问记忆设置页与渐进式 owner RPC 鉴权）
+
+> 关联单据：[Issue #33](https://github.com/sillht/dsh-memory-lite/issues/33)
+
+- **为什么要改**：
+  1. 在云服务器部署 DSH（如通过 1Panel / Nginx 反向代理并用账号密码登录）时，浏览器访问地址并非 `localhost` / `127.0.0.1`，前端 `ctx.connection.isLoopback` 为 `false`，导致打开「设置 → 记忆」时直接被拦截为「此页面只能从本机回环 Web Host 访问。」；
+  2. 移除前端硬拦截后，需要在 `/memory` RPC 通道补齐身份校验兜底，防止非拥有者会话读写记忆。
+- **具体改动**：
+  1. **移除前端 `isLoopback` 拦截与补充无权限提示**（`src/client/index.ts`、`src/client/MemorySection.tsx`、`src/client/locales.ts`）：不再向 `MemorySection` 注入或检查 `isLoopback`，支持本地桌面端与反代/云端浏览器正常访问；新增 `errorStateFromCause` 将 `forbidden:` 错误映射为本地化 `forbidden` 提示（覆盖页签全局提示与会话整理卡片级错误），并移除废弃的 `loopbackOnly` 文案键。
+  2. **后端 `/memory` RPC 渐进式 `owner` 鉴权**（`src/protocol.ts`、`src/host-contracts.ts`、`src/index.ts`）：协议错误码新增 `'forbidden'`，并在 `isAuthorizedMemoryPeer()` 中检查宿主传入的 `peer` 元数据——未传 `peer`（`undefined`）时兼容沿用宿主 Connection 准入；若传入 `peer`（含 `null`、非对象、`principal` 为空或 `kind !== 'owner'`）则严格拒绝并返回 `forbidden`。
+  3. **测试基线**：`pnpm run test` 扩展至 **19 个测试文件 / 190 项单测**全部通过（较 v1.5.0 新增 2 项回归测试）。
+
+---
 
 ### [1.5.0] - 2026-12-15（工作区保存栏吸底、UI 最近更新倒序与防嵌套 frontmatter 写入校验）
 
