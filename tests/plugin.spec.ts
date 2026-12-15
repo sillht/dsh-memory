@@ -42,7 +42,12 @@ describe('Host Cordis composition', () => {
     const contexts: unknown[] = []
     const tools: unknown[] = []
     const channels: unknown[] = []
-    let rpcHandler: ((endpoint: string, payload: unknown, signal: AbortSignal) => Promise<MemoryRpcResult<unknown>>) | undefined
+    let rpcHandler: ((
+      endpoint: string,
+      payload: unknown,
+      signal: AbortSignal,
+      peer?: { readonly principal?: { readonly kind?: string } | null } | null,
+    ) => Promise<MemoryRpcResult<unknown>>) | undefined
     ctx.provide('systemPrompt', {
       section(value: unknown) { sections.push(value); return () => undefined },
       context(value: unknown) { contexts.push(value); return () => undefined },
@@ -162,6 +167,34 @@ describe('Host Cordis composition', () => {
     const signal = new AbortController().signal
     const list = await rpcHandler?.('workspaces/list', {}, signal)
     expect(list).toMatchObject({ ok: true, value: { workspaces: [{ displayName: 'plugin-rpc', recordCount: 1 }] } })
+    const ownerList = await rpcHandler?.('workspaces/list', {}, signal, { principal: { kind: 'owner' } })
+    expect(ownerList).toMatchObject({ ok: true, value: { workspaces: [{ displayName: 'plugin-rpc', recordCount: 1 }] } })
+    const guestList = await rpcHandler?.('workspaces/list', {}, signal, { principal: { kind: 'guest' } })
+    expect(guestList).toEqual({
+      ok: false,
+      error: {
+        code: 'forbidden',
+        message: 'Memory management requires an owner session',
+        details: {},
+      },
+    })
+    const anonymousPeerList = await rpcHandler?.('workspaces/list', {}, signal, {})
+    expect(anonymousPeerList).toEqual({
+      ok: false,
+      error: {
+        code: 'forbidden',
+        message: 'Memory management requires an owner session',
+        details: {},
+      },
+    })
+    const nullPeerList = await rpcHandler?.('workspaces/list', {}, signal, null)
+    expect(nullPeerList).toMatchObject({ ok: false, error: { code: 'forbidden' } })
+    const nullPrincipalList = await rpcHandler?.('workspaces/list', {}, signal, { principal: null })
+    expect(nullPrincipalList).toMatchObject({ ok: false, error: { code: 'forbidden' } })
+    const nonStringKindList = await rpcHandler?.('workspaces/list', {}, signal, {
+      principal: { kind: 123 as unknown as string },
+    })
+    expect(nonStringKindList).toMatchObject({ ok: false, error: { code: 'forbidden' } })
     if (list?.ok !== true) throw new Error('expected Workspace list response')
     const workspaceId = (list.value as { workspaces: Array<{ workspaceId: string }> }).workspaces[0]!.workspaceId
     const read = await rpcHandler?.('workspace/read', { workspaceId }, signal)

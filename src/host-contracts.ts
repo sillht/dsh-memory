@@ -34,12 +34,24 @@ export interface MemoryToolRegistry {
   register(definition: unknown): () => void
 }
 
+/** Authenticated peer metadata optionally passed by the DSH Connection RPC dispatcher. */
+export interface MemoryHostPeer {
+  readonly principal?: {
+    readonly kind?: string
+  } | null
+}
+
 /** Dedicated logical RPC registrar provided by dsh-client-connection. */
 export interface MemoryHostConnection {
   readonly rpc: {
     handle(
       channel: string,
-      handler: (endpoint: string, payload: unknown, signal: AbortSignal) => Promise<MemoryRpcResult<unknown>>,
+      handler: (
+        endpoint: string,
+        payload: unknown,
+        signal: AbortSignal,
+        peer?: MemoryHostPeer | null,
+      ) => Promise<MemoryRpcResult<unknown>>,
     ): () => Promise<void>
   }
 }

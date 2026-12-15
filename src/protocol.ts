@@ -1,4 +1,4 @@
-/** Browser/Host wire values for the dedicated loopback Memory RPC channel. */
+/** Browser/Host wire values for the dedicated Memory RPC channel. */
 
 import { isConsolidationReviewId } from './consolidation-identity.ts'
 
@@ -159,7 +159,7 @@ export type WorkspaceCommitChange =
   | { action: 'delete'; name: string }
   | { action: 'put'; record: WorkspaceRecordView }
 
-/** Revision-checked Workspace batch submitted through the loopback RPC. */
+/** Revision-checked Workspace batch submitted through the Memory RPC. */
 export interface WorkspaceCommitPayload {
   workspaceId: WorkspaceId
   expectedRevision: MemoryRevision
@@ -178,7 +178,7 @@ export type GlobalReplaceResponse =
 
 /** Minimal RPC error vocabulary accepted by the Connection envelope. */
 export interface MemoryRpcError {
-  code: 'bad-request' | 'cancelled' | 'internal'
+  code: 'bad-request' | 'cancelled' | 'forbidden' | 'internal'
   message: string
   details: Record<string, unknown>
 }

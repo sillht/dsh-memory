@@ -117,7 +117,7 @@ $DSH_HOME/memory/
     └── <memory-name>.md                  # Authoritative topic memory file
 ```
 
-- **Localhost boundary**: The Settings UI and `/memory` RPC channel inherit DSH Connection's loopback-only access rules; API keys remain managed by DSH.
+- **Access boundary**: The Settings UI and `/memory` RPC channel inherit DSH Connection's Host/Origin and login admission rules (supporting both local Desktop and reverse-proxied/cloud deployments), and enforce `owner` principal authorization whenever the Host provides peer identity metadata; API keys remain managed by DSH.
 - **Stealth by default**: Background consolidation runs directly via `ctx.llm.prepareCall()` without spawning temporary sessions or leaving `consolidator-workspace/` / sidebar residue.
 - **Data flow**: "Local-first" means authoritative memory is stored on disk, not that inference is offline. Active chats send visible memory context to your chat model, and manual consolidation sends filtered session evidence and workspace memory to your selected consolidation model provider.
 - **Sanitized logs & concurrency**: Debug logging is off by default and excludes conversation/memory bodies and credentials. Keep a single DSH process writing to a given `$DSH_HOME`; see [SECURITY.md](SECURITY.md) for security reporting.

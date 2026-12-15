@@ -55,18 +55,25 @@ export interface MemoryApi {
 /** Settings slot injection assembled by the Browser Cordis entry. */
 export interface MemorySectionInjected {
   readonly api: MemoryApi
-  readonly loopback: boolean
   readonly t: MemoryTranslate
   readonly queue?: ConsolidationQueue
 }
 
 export type MemoryTab = 'workspaces' | 'sessions' | 'global' | 'settings'
 type Tab = MemoryTab
-type ErrorState =
+export type ErrorState =
   | { readonly kind: 'global-conflict' }
   | { readonly kind: 'workspace-conflict' }
   | { readonly kind: 'settings-conflict' }
+  | { readonly kind: 'forbidden' }
   | { readonly kind: 'message'; readonly value: string }
+
+/** Map one RPC or runtime error to a localized MemorySettings error state. */
+export function errorStateFromCause(cause: unknown): ErrorState {
+  const message = cause instanceof Error ? cause.message : String(cause)
+  if (message.startsWith('forbidden:')) return { kind: 'forbidden' }
+  return { kind: 'message', value: message }
+}
 
 /** Whether the active tab has unsaved edits that a Refresh action would overwrite. */
 export function isCurrentTabDirty(
@@ -400,17 +407,15 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
   }, [])
 
   const refreshStatus = useCallback(async (signal?: AbortSignal): Promise<void> => {
-    if (!props.loopback) return
     try {
       const nextStatus = await props.api.status(signal)
       setStatus(nextStatus)
     } catch {
       // Keep existing status on background refresh failures.
     }
-  }, [props.api, props.loopback])
+  }, [props.api])
 
   const refresh = useCallback(async (signal?: AbortSignal, clearError = true) => {
-    if (!props.loopback) return
     setBusy(true)
     if (clearError) setError(undefined)
     try {
@@ -422,11 +427,11 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
       setGlobal(nextGlobal)
       setDraft(nextGlobal.content)
     } catch (cause: unknown) {
-      if (!signal?.aborted) setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
+      if (!signal?.aborted) setError(errorStateFromCause(cause))
     } finally {
       if (!signal?.aborted) setBusy(false)
     }
-  }, [props.api, props.loopback])
+  }, [props.api])
 
   const readWorkspace = async (workspaceId: WorkspaceId, signal?: AbortSignal): Promise<void> => {
     setSelectedWorkspaceId(workspaceId)
@@ -440,14 +445,13 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
       setWorkspace(next)
       setWorkspaceDrafts(draftsFrom(next.records))
     } catch (cause: unknown) {
-      if (!signal?.aborted) setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
+      if (!signal?.aborted) setError(errorStateFromCause(cause))
     } finally {
       if (!signal?.aborted) setWorkspaceBusy(false)
     }
   }
 
   const refreshWorkspaces = useCallback(async (signal?: AbortSignal, preferredId?: WorkspaceId, clearError = true): Promise<void> => {
-    if (!props.loopback) return
     pendingWorkspacesRefreshRef.current = false
     setWorkspaceBusy(true)
     if (clearError) setError(undefined)
@@ -473,11 +477,11 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
         setWorkspaceDrafts(draftsFrom(next.records))
       }
     } catch (cause: unknown) {
-      if (!signal?.aborted) setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
+      if (!signal?.aborted) setError(errorStateFromCause(cause))
     } finally {
       if (!signal?.aborted) setWorkspaceBusy(false)
     }
-  }, [props.api, props.loopback])
+  }, [props.api])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -499,7 +503,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
       }
       await refresh()
     } catch (cause: unknown) {
-      setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
+      setError(errorStateFromCause(cause))
     } finally {
       setBusy(false)
     }
@@ -517,7 +521,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
         ? current
         : groups[0]?.key)
     } catch (cause: unknown) {
-      if (!signal?.aborted) setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
+      if (!signal?.aborted) setError(errorStateFromCause(cause))
     } finally {
       if (!signal?.aborted) setSessionBusy(false)
     }
@@ -557,7 +561,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
       queue.recordResult(sessionId, result)
       await refreshSessions()
     } catch (cause: unknown) {
-      setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
+      setError(errorStateFromCause(cause))
     } finally {
       setPendingSkipSessionId(undefined)
       setSkipActionKind(undefined)
@@ -573,7 +577,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
       queue.clearFeedback(sessionId)
       await refreshSessions()
     } catch (cause: unknown) {
-      setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
+      setError(errorStateFromCause(cause))
     } finally {
       setPendingSkipSessionId(undefined)
       setSkipActionKind(undefined)
@@ -591,7 +595,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
       setDebugEnabled(catalog.debugEnabled)
       setPersistWorkerSessions(catalog.persistWorkerSessions ?? false)
     } catch (cause: unknown) {
-      if (!signal?.aborted) setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
+      if (!signal?.aborted) setError(errorStateFromCause(cause))
     } finally {
       if (!signal?.aborted) setModelBusy(false)
     }
@@ -615,7 +619,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
       }
       await refreshModels()
     } catch (cause: unknown) {
-      setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
+      setError(errorStateFromCause(cause))
     } finally {
       setModelBusy(false)
     }
@@ -719,7 +723,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
       }
       await refreshWorkspaces(undefined, workspace.workspaceId)
     } catch (cause: unknown) {
-      setError({ kind: 'message', value: cause instanceof Error ? cause.message : String(cause) })
+      setError(errorStateFromCause(cause))
     } finally {
       setWorkspaceBusy(false)
     }
@@ -742,15 +746,6 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
     } catch {
       // Ignore clipboard failures in restricted contexts.
     }
-  }
-
-  if (!props.loopback) {
-    return (
-      <section className="dsh-mem-page">
-        <h2 className="dsh-mem-title">{t('title')}</h2>
-        <p>{t('loopbackOnly')}</p>
-      </section>
-    )
   }
 
   const allRecordsExpanded = areAllDraftsExpanded(workspaceDrafts, expandedDraftIds)
@@ -801,7 +796,9 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
               ? t('workspaceConflict')
               : error.kind === 'settings-conflict'
                 ? t('settingsConflict')
-                : error.value}
+                : error.kind === 'forbidden'
+                  ? t('forbidden')
+                  : error.value}
         </p>
       )}
 
@@ -1144,7 +1141,11 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                       {guidanceText !== undefined ? (
                         <p className="dsh-mem-session-guidance" data-tone={guidanceTone}>{guidanceText}</p>
                       ) : null}
-                      {cardError !== undefined ? <p role="alert" className="dsh-mem-alert">{cardError}</p> : null}
+                      {cardError !== undefined ? (
+                        <p role="alert" className="dsh-mem-alert">
+                          {errorStateFromCause(cardError).kind === 'forbidden' ? t('forbidden') : cardError}
+                        </p>
+                      ) : null}
                     </div>
 
                     {session.eligible && (!isConsolidated || isInChat) ? (

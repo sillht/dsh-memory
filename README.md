@@ -117,7 +117,7 @@ $DSH_HOME/memory/
     └── <memory-name>.md                  # 权威主题记忆文件
 ```
 
-- **本机访问边界**：设置页管理界面与 `/memory` RPC 通道沿用 DSH Connection 的本机 loopback 准入机制，API Key 始终由 DSH 托管，不经插件保存。
+- **访问权限边界**：设置页管理界面与 `/memory` RPC 通道沿用 DSH Connection 的 Host/Origin 与登录准入机制（支持本地桌面端与反代/云端部署），并在宿主提供 `peer` 身份元数据时校验 `owner` 身份；API Key 始终由 DSH 托管，不经插件保存。
 - **默认无痕运行**：后台整理默认通过 DSH 原生 `ctx.llm.prepareCall()` 直接在内存中调用你指定的模型，不会新建临时会话，也不会产生 `consolidator-workspace/`、侧栏「未分组」或投影缓存残留。
 - **数据流向透明**：“本地优先”指权威记忆保存在本机 Markdown 文件，并不代表模型推理离线。正常对话会将当前可见记忆发送给当前会话模型；手动会话整理会将筛选后的对话内容与当前工作区记忆发送给你在设置页指定的整理模型服务商。
 - **日志脱敏与并发**：Debug 日志默认关闭，开启后也只记录脱敏阶段与错误链，不记录对话正文或凭据。请保持同一 `$DSH_HOME` 目录仅由一个 DSH 进程写入；安全问题请参见 [SECURITY.md](SECURITY.md)。
