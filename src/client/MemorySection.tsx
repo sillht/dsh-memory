@@ -998,7 +998,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
                 )}
               </div>
 
-              <div className="dsh-mem-footer">
+              <div className="dsh-mem-footer" data-dirty={String(workspaceDirty)}>
                 <SaveStatusBadge dirty={workspaceDirty} t={t} />
                 <div className="dsh-mem-footer-actions">
                   {workspaceDirty ? (
@@ -1237,7 +1237,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
               onChange={event => { setDraft(event.target.value) }}
             />
           </div>
-          <div className="dsh-mem-footer">
+          <div className="dsh-mem-footer" data-dirty={String(globalDirty)}>
             <SaveStatusBadge dirty={globalDirty} t={t} />
             <button
               type="button"
@@ -1367,7 +1367,7 @@ export function MemorySection(props: MemorySectionInjected): React.JSX.Element {
           </div>
           )}
 
-          <div className="dsh-mem-footer">
+          <div className="dsh-mem-footer" data-dirty={String(settingsDirty)}>
             <SaveStatusBadge dirty={settingsDirty} t={t} />
             <button
               type="button"
