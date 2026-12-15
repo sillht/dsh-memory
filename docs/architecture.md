@@ -63,11 +63,11 @@ Agent step                         Web Browser
 
 Global revision 是规范化后 `GLOBAL.md` UTF-8 内容的 SHA-256。Workspace revision 按文件名排序，对每个详细文件的文件名和完整 UTF-8 内容做长度前缀哈希；派生的 `MEMORY.md` 不参与 revision。
 
-Workspace commit 在同一 scope 的进程内锁中完成：读取并比较 revision，构造下一代完整 record 集合，写到 sibling staging 目录，交换当前目录，再删除 backup。Global commit 使用同目录临时文件加 rename。所有 Markdown 统一保留一个末尾换行。
+Workspace commit 在同一 scope 的进程内锁中完成：读取并比较 revision，构造下一代完整 record 集合，写到 sibling staging 目录，交换当前目录，再删除 backup。Global commit 使用同目录临时文件加 rename。所有 Markdown 统一保留一个末尾换行。`.workspace.json` 除 `displayName` 外还记录每条记忆的 `recordUpdatedAt` 时间戳（仅在新增或实质变更时更新）；设置页 `readWorkspaceById` 按最近更新倒序返回记录（无时间戳老记录兜底按 A → Z 沉底），而面向模型的 `MEMORY.md` 索引与 `revision` 保持按名称 A → Z 确定性不变。
 
 锁属于 MemoryStore 实例，不是跨进程文件锁。双进程受控交错诊断已复现 Global 与 Workspace 的 lost update：两者读到同一旧版本后分别提交，均返回成功，最后只保留后写者的变化。共享 `$DSH_HOME` 当前要求单写入进程；跨进程锁、读取一致性与 receipt 协调尚未实现。复现命令见 [development.md](development.md#多进程写入诊断)。
 
-记录校验保留 `memory` 名称，防止详细文件 `memory.md` 与索引 `MEMORY.md` 在大小写不敏感的磁盘上互相覆盖。非法名称在生成目录前被拒绝，整个 batch 保持未提交。
+记录校验保留 `memory` 名称，防止详细文件 `memory.md` 与索引 `MEMORY.md` 在大小写不敏感的磁盘上互相覆盖。同时，`validateWorkspaceChanges` 对 `put` 提交强制拦截开头包含 YAML frontmatter 的 `content`（防止模型将旧文件全文连同 frontmatter 一并写入导致双 frontmatter，同时保留对磁盘已有历史双 frontmatter 文件的读取与修复兼容性）。非法名称或非法内容在生成目录前被拒绝，整个 batch 保持未提交。
 
 `previewWorkspaceChanges()` 是 Workspace batch 的纯计算边界。preview 与 commit 共享记录校验、内容规范化、排序、索引和 revision 算法；语义未变化的 batch 保留当前 revision 且不交换目录。
 

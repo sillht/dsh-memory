@@ -692,12 +692,25 @@ export const memorySectionCss = `
 }
 
 .dsh-mem-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px 12px;
   min-width: 0;
+  padding: 10px 14px;
+  border-radius: var(--mem-radius-md);
+  border: 1px solid var(--mem-border);
+  background: var(--mem-option-bg);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.dsh-mem-footer[data-dirty="true"] {
+  border-color: color-mix(in srgb, var(--mem-accent) 45%, var(--mem-border));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
 }
 
 .dsh-mem-footer-actions {

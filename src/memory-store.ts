@@ -179,9 +179,10 @@ export class MarkdownMemoryStore extends Service {
 
   private syncWorkspaceMetadataForScope(scope: WorkspaceScope, displayName?: string): void {
     if (!existsSync(scope.directory)) return
-    if (readWorkspaceMetadataDisplayName(scope.directory) !== undefined) return
+    const existing = readWorkspaceMetadata(scope.directory)
+    if (existing.displayName !== undefined) return
     const resolvedDisplayName = displayName ?? displayNameForScope(scope)
-    writeWorkspaceMetadataAtomic(scope.directory, resolvedDisplayName)
+    writeWorkspaceMetadataAtomic(scope.directory, { ...existing, displayName: resolvedDisplayName })
   }
 
   /** Resolve one receipt-owned Workspace key without accepting an arbitrary path. */
@@ -254,13 +255,21 @@ export class MarkdownMemoryStore extends Service {
     const workspace = this.discoverWorkspaces().find(entry => entry.workspaceId === workspaceId)
     if (workspace === undefined) return
     const view = readWorkspaceDirectory(workspace.directory)
+    const updatedAt = readWorkspaceMetadata(workspace.directory).recordUpdatedAt
+    const records = view.records
+      .map(record => ({ ...record }))
+      .sort((left, right) => {
+        const rightTime = updatedAt?.[right.name] ?? 0
+        const leftTime = updatedAt?.[left.name] ?? 0
+        return (rightTime - leftTime) || left.name.localeCompare(right.name, 'en')
+      })
     return {
       workspaceId: workspace.workspaceId,
       displayName: workspace.displayName,
       revision: view.revision,
       recordCount: view.records.length,
       index: view.index,
-      records: view.records.map(record => ({ ...record })),
+      records,
     }
   }
 
@@ -334,16 +343,27 @@ export class MarkdownMemoryStore extends Service {
       }
       const preview = previewWorkspaceChanges(current, changes)
       if (preview.changed) {
-        publishWorkspace(directory, preview.records, displayName)
-      } else if (
-        displayName !== undefined
-        && existsSync(directory)
-        && readWorkspaceMetadataDisplayName(directory) === undefined
-      ) {
-        try {
-          writeWorkspaceMetadataAtomic(directory, displayName)
-        } catch {
-          // Best-effort metadata backfill must not fail a no-op commit.
+        const existingMetadata = readWorkspaceMetadata(directory)
+        const nextUpdatedAt = computeNextRecordUpdatedAt(
+          current.records,
+          preview.records,
+          existingMetadata.recordUpdatedAt,
+          Date.now(),
+        )
+        const resolvedDisplayName = displayName ?? existingMetadata.displayName
+        const nextMetadata: WorkspaceMetadata = {
+          ...(resolvedDisplayName === undefined ? {} : { displayName: resolvedDisplayName }),
+          recordUpdatedAt: nextUpdatedAt,
+        }
+        publishWorkspace(directory, preview.records, nextMetadata)
+      } else if (displayName !== undefined && existsSync(directory)) {
+        const existingMetadata = readWorkspaceMetadata(directory)
+        if (existingMetadata.displayName === undefined) {
+          try {
+            writeWorkspaceMetadataAtomic(directory, { ...existingMetadata, displayName })
+          } catch {
+            // Best-effort metadata backfill must not fail a no-op commit.
+          }
         }
       }
       return { operation, revision: preview.revision }
@@ -497,19 +517,29 @@ export function defaultMemoryRoot(): string {
   return join(dshHome, 'memory')
 }
 
-function publishWorkspace(directory: string, records: readonly WorkspaceMemory[], displayName?: string): void {
+function publishWorkspace(directory: string, records: readonly WorkspaceMemory[], metadata?: WorkspaceMetadata): void {
   mkdirSync(dirname(directory), { recursive: true })
   const staging = `${directory}.stage-${randomUUID()}`
   const backup = `${directory}.backup`
-  const effectiveDisplayName = displayName ?? readWorkspaceMetadataDisplayName(directory)
+  const existing = readWorkspaceMetadata(directory)
+  const resolvedDisplayName = metadata?.displayName ?? existing.displayName
+  const resolvedUpdatedAt = metadata !== undefined && 'recordUpdatedAt' in metadata
+    ? metadata.recordUpdatedAt
+    : existing.recordUpdatedAt
+  const effectiveMetadata: WorkspaceMetadata = {
+    ...(resolvedDisplayName === undefined ? {} : { displayName: resolvedDisplayName }),
+    ...(resolvedUpdatedAt === undefined || Object.keys(resolvedUpdatedAt).length === 0
+      ? {}
+      : { recordUpdatedAt: resolvedUpdatedAt }),
+  }
   mkdirSync(staging)
   try {
     for (const record of records) {
       writeFileSync(join(staging, `${record.name}.md`), serializeWorkspaceRecord(record), 'utf8')
     }
     writeFileSync(join(staging, INDEX_FILENAME), renderIndex(records), 'utf8')
-    if (effectiveDisplayName !== undefined) {
-      writeFileSync(join(staging, WORKSPACE_METADATA_FILENAME), serializeWorkspaceMetadata(effectiveDisplayName), 'utf8')
+    if (effectiveMetadata.displayName !== undefined || effectiveMetadata.recordUpdatedAt !== undefined) {
+      writeFileSync(join(staging, WORKSPACE_METADATA_FILENAME), serializeWorkspaceMetadata(effectiveMetadata), 'utf8')
     }
     if (existsSync(backup)) rmSync(backup, { recursive: true, force: true })
     if (existsSync(directory)) renameSync(directory, backup)
@@ -600,6 +630,31 @@ function renderIndex(records: readonly WorkspaceMemory[]): string {
   return `${GENERATED_INDEX_HEADER}\n${rows.length === 0 ? '' : `\n${rows.join('\n')}\n`}`
 }
 
+const FRONTMATTER_KEY_HINTS = new Set(['name', 'description', 'metadata', 'type', 'title', 'tags'])
+
+function hasLeadingYamlFrontmatter(content: string): boolean {
+  const normalized = content
+    .replace(/^\uFEFF/u, '')
+    .replace(/\r\n?/gu, '\n')
+    .trimStart()
+  const lines = normalized.split('\n')
+  if (lines.length < 3 || !/^---[ \t]*$/u.test(lines[0]!)) return false
+  const closeIndex = lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)[ \t]*$/u.test(line))
+  if (closeIndex <= 1) return false
+  const innerLines = lines.slice(1, closeIndex)
+  const inner = innerLines.join('\n')
+  try {
+    const parsed = parse(inner) as unknown
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+    const keys = Object.keys(parsed)
+    if (keys.length === 0) return false
+    if (keys.some(key => FRONTMATTER_KEY_HINTS.has(key))) return true
+    return innerLines[0]!.trim() !== '' && keys.length >= 2
+  } catch {
+    return false
+  }
+}
+
 function validateRecord(record: WorkspaceMemory): void {
   validateName(record.name)
   if (record.description.trim() === '' || /[\r\n]/u.test(record.description)) {
@@ -625,6 +680,11 @@ function validateWorkspaceChanges(changes: readonly WorkspaceMemoryChange[]): vo
     } else {
       reachedPuts = true
       validateRecord(change.record)
+      if (hasLeadingYamlFrontmatter(change.record.content)) {
+        throw new MemoryValidationError(
+          'workspace memory content must not start with YAML frontmatter (--- ... ---); pass only the Markdown body because frontmatter is generated automatically',
+        )
+      }
       if (puts.has(change.record.name)) throw new MemoryValidationError(`duplicate workspace put: ${change.record.name}`)
       puts.add(change.record.name)
     }
@@ -711,35 +771,95 @@ function hasWorkspaceCwd(scope: WorkspaceTarget): scope is WorkspaceScope {
   return 'cwd' in scope && typeof scope.cwd === 'string'
 }
 
+interface WorkspaceMetadata {
+  readonly displayName?: string
+  readonly recordUpdatedAt?: Readonly<Record<string, number>>
+}
+
 function parseWorkspaceDisplayName(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.trim() === '' || /[\r\n]/u.test(value)) return undefined
   return value.trim()
 }
 
-function readWorkspaceMetadataDisplayName(requestedDirectory: string): string | undefined {
+function parseWorkspaceRecordUpdatedAt(value: unknown): Readonly<Record<string, number>> | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const entries: Array<[string, number]> = []
+  for (const [key, rawTimestamp] of Object.entries(value)) {
+    if (!NAME_PATTERN.test(key) || `${key}.md`.toLowerCase() === INDEX_FILENAME.toLowerCase()) continue
+    if (typeof rawTimestamp !== 'number' || !Number.isSafeInteger(rawTimestamp) || rawTimestamp <= 0) continue
+    entries.push([key, rawTimestamp])
+  }
+  if (entries.length === 0) return undefined
+  entries.sort(([left], [right]) => left.localeCompare(right, 'en'))
+  return Object.assign(Object.create(null) as Record<string, number>, Object.fromEntries(entries))
+}
+
+function computeNextRecordUpdatedAt(
+  currentRecords: readonly WorkspaceMemory[],
+  nextRecords: readonly WorkspaceMemory[],
+  existingUpdatedAt: Readonly<Record<string, number>> | undefined,
+  now: number,
+): Record<string, number> {
+  const previousByName = new Map(currentRecords.map(record => [record.name, normalizeWorkspaceRecord(record)]))
+  const nextUpdatedAt: Record<string, number> = Object.create(null) as Record<string, number>
+  for (const record of nextRecords) {
+    const normalized = normalizeWorkspaceRecord(record)
+    const previous = previousByName.get(normalized.name)
+    const changed = previous === undefined
+      || previous.description !== normalized.description
+      || previous.type !== normalized.type
+      || previous.content !== normalized.content
+    if (changed) {
+      nextUpdatedAt[normalized.name] = now
+    } else {
+      const preserved = existingUpdatedAt?.[normalized.name]
+      if (preserved !== undefined) nextUpdatedAt[normalized.name] = preserved
+    }
+  }
+  return nextUpdatedAt
+}
+
+function readWorkspaceMetadata(requestedDirectory: string): WorkspaceMetadata {
   const directory = readableWorkspaceDirectory(requestedDirectory)
-  if (directory === undefined) return undefined
+  if (directory === undefined) return {}
   const metadataPath = join(directory, WORKSPACE_METADATA_FILENAME)
-  if (!existsSync(metadataPath)) return undefined
+  if (!existsSync(metadataPath)) return {}
   try {
     const parsed = JSON.parse(readFileSync(metadataPath, 'utf8')) as unknown
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
-    return parseWorkspaceDisplayName((parsed as Record<string, unknown>).displayName)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const record = parsed as Record<string, unknown>
+    const displayName = parseWorkspaceDisplayName(record.displayName)
+    const recordUpdatedAt = parseWorkspaceRecordUpdatedAt(record.recordUpdatedAt)
+    return {
+      ...(displayName === undefined ? {} : { displayName }),
+      ...(recordUpdatedAt === undefined ? {} : { recordUpdatedAt }),
+    }
   } catch {
-    return undefined
+    return {}
   }
 }
 
-function serializeWorkspaceMetadata(displayName: string): string {
-  return `${JSON.stringify({ displayName })}\n`
+function readWorkspaceMetadataDisplayName(requestedDirectory: string): string | undefined {
+  return readWorkspaceMetadata(requestedDirectory).displayName
 }
 
-function writeWorkspaceMetadataAtomic(directory: string, displayName: string): void {
+function serializeWorkspaceMetadata(metadata: WorkspaceMetadata): string {
+  const payload: Record<string, unknown> = {}
+  if (metadata.displayName !== undefined) payload.displayName = metadata.displayName
+  if (metadata.recordUpdatedAt !== undefined) {
+    const sortedEntries = Object.entries(metadata.recordUpdatedAt)
+      .sort(([left], [right]) => left.localeCompare(right, 'en'))
+    if (sortedEntries.length > 0) payload.recordUpdatedAt = Object.fromEntries(sortedEntries)
+  }
+  return `${JSON.stringify(payload)}\n`
+}
+
+function writeWorkspaceMetadataAtomic(directory: string, metadata: WorkspaceMetadata): void {
   const metadataPath = join(directory, WORKSPACE_METADATA_FILENAME)
   const temporary = `${metadataPath}.tmp-${randomUUID()}`
   let renamed = false
   try {
-    writeFileSync(temporary, serializeWorkspaceMetadata(displayName), 'utf8')
+    writeFileSync(temporary, serializeWorkspaceMetadata(metadata), 'utf8')
     renameSync(temporary, metadataPath)
     renamed = true
   } finally {

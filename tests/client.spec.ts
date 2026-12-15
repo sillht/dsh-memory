@@ -838,4 +838,16 @@ describe('MemorySection presentation and boundary guards', () => {
     expect(resolveSessionStatusBadge(makeIneligibleSession('live')))
       .toEqual({ labelKey: 'sessionReasonLive', tone: 'neutral' })
   })
+
+  it('makes the save footer sticky and marks dirty state via data-dirty', () => {
+    const footerCssMatch = memorySectionCss.match(/\.dsh-mem-footer\s*\{[\s\S]*?\}/)
+    expect(footerCssMatch?.[0]).toContain('position: sticky;')
+    expect(footerCssMatch?.[0]).toContain('bottom: 0;')
+    expect(memorySectionCss).toContain('.dsh-mem-footer[data-dirty="true"]')
+
+    const componentSource = readFileSync(fileURLToPath(new URL('../src/client/MemorySection.tsx', import.meta.url)), 'utf8')
+    expect(componentSource).toContain('<div className="dsh-mem-footer" data-dirty={String(workspaceDirty)}>')
+    expect(componentSource).toContain('<div className="dsh-mem-footer" data-dirty={String(globalDirty)}>')
+    expect(componentSource).toContain('<div className="dsh-mem-footer" data-dirty={String(settingsDirty)}>')
+  })
 })

@@ -37,7 +37,7 @@ $DSH_HOME/memory/
 ├── consolidator-workspace/        # 仅在开启「保留整理审计会话」时按需创建
 └── workspaces/
     └── <workspace-key>/
-        ├── .workspace.json        # 保存原始工作区展示名
+        ├── .workspace.json        # 保存原始工作区展示名与每条记忆最近更新时间（recordUpdatedAt）
         ├── MEMORY.md
         └── <memory-name>.md
 ```
