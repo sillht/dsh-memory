@@ -109,7 +109,7 @@ export const en = {
   debugLocation: 'While enabled, detailed attempt logs are stored locally under {path}.',
   persistWorkerSessionsEnabled: 'Keep consolidation audit Sessions',
   persistWorkerSessionsHelp: 'Off by default (stealth mode). Consolidation runs in memory without creating Sessions or a Memory Consolidation Workspace. Enable only if you need to inspect raw worker transcripts.',
-  loopbackOnly: 'This page is available only from the loopback Web host.',
+  forbidden: 'This connection is not authorized to access memory management (owner session required).',
   conflict: 'GLOBAL.md changed since this page loaded. Refresh before saving again.',
 } as const
 
@@ -224,7 +224,7 @@ export const zh: { [Key in MemoryLocaleKey]: string } = {
   debugLocation: '开启后，详细日志会保存在本机 {path} 下。',
   persistWorkerSessionsEnabled: '保留整理审计会话',
   persistWorkerSessionsHelp: '默认关闭（隐形整理）。整理仅在内存中完成，不产生整理会话文件，也不创建“Memory Consolidation”工作区；仅在需要回看整理对话原文时开启。',
-  loopbackOnly: '此页面只能从本机回环 Web Host 访问。',
+  forbidden: '当前连接无权访问记忆管理（仅实例拥有者可访问）。',
   conflict: '此页面加载后 GLOBAL.md 已发生变化，请刷新后再保存。',
 }
 

@@ -6,6 +6,7 @@ import { ConsolidationQueue } from '../src/client/consolidation-queue.ts'
 import {
   areAllDraftsExpanded,
   buildWorkspaceChanges,
+  errorStateFromCause,
   estimateTokens,
   formatApproxTokens,
   formatSessionCreatedAt,
@@ -402,6 +403,39 @@ describe('Memory Workspace Browser API', () => {
     apply(ctx)
     const api = registration!.inject().api
     await expect(api.status()).rejects.toThrow('bad-request: loopback only')
+  })
+
+  it('registers MemorySection and calls RPC normally when isLoopback is false', async () => {
+    let registration: Parameters<BrowserContext['slots']['register']>[0] | undefined
+    const ctx: BrowserContext = {
+      connection: {
+        isLoopback: false,
+        rpc: {
+          call: async () => ({
+            ok: true,
+            value: { enabled: true, root: '/data/memory', globalBytes: 12, workspaceCount: 1 },
+          }),
+        },
+      },
+      locale: {
+        register: () => () => undefined,
+        bind: () => key => en[key],
+      },
+      slots: {
+        inject(_name, callback) { callback() },
+        register(options) { registration = options; return () => undefined },
+      },
+      effect(callback) { callback() },
+    }
+    apply(ctx)
+    const injected = registration!.inject()
+    expect('loopback' in injected).toBe(false)
+    await expect(injected.api.status()).resolves.toEqual({
+      enabled: true,
+      root: '/data/memory',
+      globalBytes: 12,
+      workspaceCount: 1,
+    })
   })
 })
 
@@ -849,5 +883,16 @@ describe('MemorySection presentation and boundary guards', () => {
     expect(componentSource).toContain('<div className="dsh-mem-footer" data-dirty={String(workspaceDirty)}>')
     expect(componentSource).toContain('<div className="dsh-mem-footer" data-dirty={String(globalDirty)}>')
     expect(componentSource).toContain('<div className="dsh-mem-footer" data-dirty={String(settingsDirty)}>')
+    expect(componentSource).not.toContain('props.loopback')
+    expect(componentSource).toContain("t('forbidden')")
+  })
+
+  it('maps forbidden RPC errors to a localized forbidden state and preserves other errors', () => {
+    expect(errorStateFromCause(new Error('forbidden: Memory management requires an owner session')))
+      .toEqual({ kind: 'forbidden' })
+    expect(errorStateFromCause(new Error('internal: disk error')))
+      .toEqual({ kind: 'message', value: 'internal: disk error' })
+    expect(errorStateFromCause('raw failure'))
+      .toEqual({ kind: 'message', value: 'raw failure' })
   })
 })

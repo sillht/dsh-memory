@@ -21,7 +21,7 @@ import { en, zh, type MemoryTranslate } from './locales.ts'
 const LOCALE_NAMESPACE = 'settings.memory'
 
 interface BrowserConnection {
-  readonly isLoopback: boolean
+  readonly isLoopback?: boolean
   readonly rpc: {
     call(channel: string, endpoint: string, payload: unknown, signal?: AbortSignal): Promise<MemoryRpcResult<unknown>>
   }
@@ -35,7 +35,7 @@ interface BrowserSlots {
     order: number
     label: () => string
     locale: string
-    inject: () => { api: MemoryApi; loopback: boolean; queue: ConsolidationQueue }
+    inject: () => { api: MemoryApi; queue: ConsolidationQueue }
   }, component: unknown): () => void
 }
 
@@ -72,7 +72,7 @@ export function apply(ctx: BrowserContext): void {
     order: 30,
     label: () => t('nav'),
     locale: LOCALE_NAMESPACE,
-    inject: () => ({ api, loopback: ctx.connection.isLoopback, queue }),
+    inject: () => ({ api, queue }),
   }, MemorySection))
 }
 

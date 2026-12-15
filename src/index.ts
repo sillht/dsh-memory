@@ -1,4 +1,4 @@
-/** dsh-memory Host Cordis entry: store, prompt, mutation tool, and loopback RPC. */
+/** dsh-memory Host Cordis entry: store, prompt, mutation tool, and Memory RPC. */
 
 import type { Context } from '@deepseek-ai/cordis'
 import { dirname, join } from 'node:path'
@@ -12,7 +12,7 @@ import {
   type WorkspaceMemoryType,
 } from './memory-store.ts'
 import { MemoryObservationRegistry } from './memory-observation.ts'
-import type { MemoryToolExecution } from './host-contracts.ts'
+import type { MemoryHostPeer, MemoryToolExecution } from './host-contracts.ts'
 import { SessionCatalog } from './session-catalog.ts'
 import { adaptSessionPersistence } from './session-persistence-adapter.ts'
 import {
@@ -117,6 +117,13 @@ type MemoryUpdateArgs = {
         | { action: 'delete'; name: string }
       >
     }
+}
+
+/** Enforce owner authorization when Host Connection provides peer principal metadata. */
+export function isAuthorizedMemoryPeer(peer: MemoryHostPeer | null | undefined): boolean {
+  if (peer === undefined) return true
+  if (peer === null || typeof peer !== 'object') return false
+  return peer.principal?.kind === 'owner'
 }
 
 /** Mount the local Markdown provider and every optional Consumer. */
@@ -296,18 +303,30 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.inject(['connection'], (webCtx) => {
     webCtx.effect(() => webCtx.connection.rpc.handle(
       '/memory',
-      (endpoint, payload, signal) => handleMemoryRpc(
-        store,
-        debug,
-        () => sessionCatalog,
-        () => sessionRunner,
-        () => llmCatalog,
-        () => sessionWorker,
-        consolidationSettings,
-        endpoint,
-        payload,
-        signal,
-      ),
+      async (endpoint, payload, signal, peer) => {
+        if (!isAuthorizedMemoryPeer(peer)) {
+          return {
+            ok: false,
+            error: {
+              code: 'forbidden',
+              message: 'Memory management requires an owner session',
+              details: {},
+            },
+          }
+        }
+        return handleMemoryRpc(
+          store,
+          debug,
+          () => sessionCatalog,
+          () => sessionRunner,
+          () => llmCatalog,
+          () => sessionWorker,
+          consolidationSettings,
+          endpoint,
+          payload,
+          signal,
+        )
+      },
     ), 'dsh-memory: Memory RPC')
   })
 }
