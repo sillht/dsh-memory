@@ -1,6 +1,6 @@
 {
   "name": "@sillht/dsh-memory-lite",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Lightweight, transparent, local-Markdown memory plugin for DeepSeek Harness",
   "repository": {
     "type": "git",

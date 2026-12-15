@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://badgen.net/badge/version/1.4.1/2563EB" alt="version 1.4.1" />
+  <img src="https://badgen.net/badge/version/1.5.0/2563EB" alt="version 1.5.0" />
   <img src="https://badgen.net/badge/DSH/%3E%3D0.3.0-rc.1/3B82F6" alt="DSH >=0.3.0-rc.1" />
   <img src="https://badgen.net/badge/license/MIT/10B981" alt="MIT license" />
 </p>
@@ -78,7 +78,7 @@ dsh plugin --profile web add @sillht/dsh-memory-lite
 
 ```sh
 # 方式 A：安装离线 .tgz 包
-dsh plugin add ./sillht-dsh-memory-lite-1.4.1.tgz
+dsh plugin add ./sillht-dsh-memory-lite-1.5.0.tgz
 
 # 方式 B：从源码构建并安装
 pnpm install
@@ -100,7 +100,7 @@ dsh plugin add .
 
 ## 数据与隐私
 
-当前版本（v1.4.1）在 `$DSH_HOME/memory/` 下的真实目录结构如下（未设置 `DSH_HOME` 时自动解析为用户主目录下的 `.dsh/memory`）：
+当前版本（v1.5.0）在 `$DSH_HOME/memory/` 下的真实目录结构如下（未设置 `DSH_HOME` 时自动解析为用户主目录下的 `.dsh/memory`）：
 
 ```text
 $DSH_HOME/memory/

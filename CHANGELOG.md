@@ -8,7 +8,7 @@
 
 ## 一、与原版 `hr98w/dsh-memory` 的核心差异总览
 
-| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory-lite` (v1.4.1) |
+| 维度 | 原版 `hr98w/dsh-memory` (v0.1.5) | 当前 `@sillht/dsh-memory-lite` (v1.5.0) |
 | --- | --- | --- |
 | **全局记忆安全** | 离线会话整理可以修改 `GLOBAL.md`（容易把单项目细节污染到全局） | **三层物理锁死**（提示词 + 工具 Schema + Host 校验），离线整理只改当前工作区，全局记忆仅支持在插件设置页手动编辑，或对话中由用户明确指令触发 `memory_update` 修改 |
 | **提示词结构** | 英文提示词，底层协议与偏好混写 | **双层解耦中文提示词**：底层协议（勿改）与用户偏好（可自由调整）分离，中文优先并强调沉淀踩坑经验 |
@@ -21,6 +21,22 @@
 ---
 
 ## 二、版本详细变更记录
+
+### [1.5.0] - 2026-12-15（工作区保存栏吸底、UI 最近更新倒序与防嵌套 frontmatter 写入校验）
+
+> 关联单据：[Issue #30](https://github.com/sillht/dsh-memory-lite/issues/30)
+
+- **为什么要改**：
+  1. 当工作区记忆较多（如 20 条）时，在顶部点击「删除」后，底部的「未保存 / 撤销 / 保存更改」栏被顶出首屏，用户容易误以为删除已生效而直接关闭设置页，导致修改丢失；
+  2. 记忆主题名称由 Agent 生成，UI 原先按名称 A → Z 排序，刚写入或修改的记忆无法置顶核对；
+  3. 模型在更新已有记忆时偶发把整份旧文件（含 YAML frontmatter）直接塞进 `content` 参数，导致磁盘文件出现双 frontmatter。
+- **具体改动**：
+  1. **设置页保存栏吸底常驻**（`src/client/styles.ts`、`src/client/MemorySection.tsx`）：`.dsh-mem-footer` 采用 `position: sticky; bottom: 0` 与不透明主题背景，短列表紧跟内容下方、长列表自动吸附可见区域底部，并通过 `data-dirty="true"` 在工作区记忆、全局记忆与设置页均提供高亮提醒。
+  2. **UI 最近更新倒序与 `.workspace.json` 时间戳**（`src/memory-store.ts`）：在 `commitWorkspaceAt` 统一记录每条记忆的 `recordUpdatedAt`（覆盖设置页保存、对话内 `memory_update` 与离线会话整理；仅新增或内容实质变化时更新，清理已删记录并保留未动记录时间戳，使用无原型对象防原型链污染）；`readWorkspaceById` 按最近更新倒序返回，`MEMORY.md` 索引与 `revision` 保持 A → Z 确定性不变。
+  3. **防嵌套 YAML frontmatter 写入校验与提示词约束**（`src/memory-store.ts`、`src/index.ts`、`src/consolidation-worker.ts`）：`validateWorkspaceChanges` 拦截 `put` 提交中开头包含 YAML frontmatter 的 `content`（精确放行合法 Markdown `---` 分割线与含冒号正文，兼容读取与修复磁盘历史双 frontmatter 文件），并在对话内与离线整理提示词及工具 Schema 中明确禁止将 YAML frontmatter 放入 `content`。
+  4. **测试基线**：`pnpm run test` 扩展至 **19 个测试文件 / 188 项单测**全部通过（较 v1.4.1 新增 5 项回归测试）。
+
+---
 
 ### [1.4.1] - 2026-12-14（全仓对抗审查 P0/P1/P2 修复、测试补齐与原仓遗留清理）
 
