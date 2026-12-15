@@ -630,6 +630,31 @@ function renderIndex(records: readonly WorkspaceMemory[]): string {
   return `${GENERATED_INDEX_HEADER}\n${rows.length === 0 ? '' : `\n${rows.join('\n')}\n`}`
 }
 
+const FRONTMATTER_KEY_HINTS = new Set(['name', 'description', 'metadata', 'type', 'title', 'tags'])
+
+function hasLeadingYamlFrontmatter(content: string): boolean {
+  const normalized = content
+    .replace(/^\uFEFF/u, '')
+    .replace(/\r\n?/gu, '\n')
+    .trimStart()
+  const lines = normalized.split('\n')
+  if (lines.length < 3 || !/^---[ \t]*$/u.test(lines[0]!)) return false
+  const closeIndex = lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)[ \t]*$/u.test(line))
+  if (closeIndex <= 1) return false
+  const innerLines = lines.slice(1, closeIndex)
+  const inner = innerLines.join('\n')
+  try {
+    const parsed = parse(inner) as unknown
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+    const keys = Object.keys(parsed)
+    if (keys.length === 0) return false
+    if (keys.some(key => FRONTMATTER_KEY_HINTS.has(key))) return true
+    return innerLines[0]!.trim() !== '' && keys.length >= 2
+  } catch {
+    return false
+  }
+}
+
 function validateRecord(record: WorkspaceMemory): void {
   validateName(record.name)
   if (record.description.trim() === '' || /[\r\n]/u.test(record.description)) {
@@ -655,6 +680,11 @@ function validateWorkspaceChanges(changes: readonly WorkspaceMemoryChange[]): vo
     } else {
       reachedPuts = true
       validateRecord(change.record)
+      if (hasLeadingYamlFrontmatter(change.record.content)) {
+        throw new MemoryValidationError(
+          'workspace memory content must not start with YAML frontmatter (--- ... ---); pass only the Markdown body because frontmatter is generated automatically',
+        )
+      }
       if (puts.has(change.record.name)) throw new MemoryValidationError(`duplicate workspace put: ${change.record.name}`)
       puts.add(change.record.name)
     }

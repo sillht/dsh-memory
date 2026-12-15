@@ -725,4 +725,72 @@ describe('MarkdownMemoryStore', () => {
     const view = memory.readWorkspaceById(workspaceId)
     expect(view?.records.map(r => r.name)).toEqual(['alpha-same', 'zeta-same', 'constructor'])
   })
+
+  it('rejects put content starting with YAML frontmatter while allowing Markdown horizontal rules and reading legacy double-frontmatter files', async () => {
+    const memory = store()
+    memory.initialize()
+    const scope = memory.scopeForCwd('/work/frontmatter-guard')
+    const { workspaceId } = memory.workspaceReferenceForCwd('/work/frontmatter-guard')
+    const empty = await memory.readWorkspace(scope)
+
+    const nestedFrontmatter = '---\nname: foo\ndescription: bar\nmetadata:\n  type: project\n---\n\nBody\n'
+    await expect(memory.commitWorkspace({
+      scope,
+      expectedRevision: empty.revision,
+      changes: [{ action: 'put', record: { name: 'foo', description: 'Outer', type: 'project', content: nestedFrontmatter } }],
+    })).rejects.toThrow(/frontmatter/i)
+
+    // Legitimate Markdown horizontal rules (---) must still be accepted
+    const valid = await memory.commitWorkspace({
+      scope,
+      expectedRevision: empty.revision,
+      changes: [
+        { action: 'put', record: { name: 'rule-top', description: 'Top HR', type: 'project', content: '---\n\n# Section\n\n---\n' } },
+        { action: 'put', record: { name: 'rule-mid', description: 'Mid HR', type: 'project', content: 'Body\n\n---\n\nMore\n' } },
+      ],
+    })
+    expect(valid.operation).toBe('update')
+
+    const crlfWithLeadingSpace = '\r\n  \r\n---\r\nname: foo\r\ndescription: bar\r\n---\r\nBody\r\n'
+    await expect(memory.commitWorkspaceById({
+      workspaceId,
+      expectedRevision: valid.revision,
+      changes: [{ action: 'put', record: { name: 'foo', description: 'Outer', type: 'project', content: crlfWithLeadingSpace } }],
+    })).rejects.toThrow(/frontmatter/i)
+
+    // Trailing whitespace on delimiters and YAML `...` closing delimiter must also be rejected
+    const trailingSpaceAndDots = '--- \nname: foo\n... \n\nBody\n'
+    await expect(memory.commitWorkspace({
+      scope,
+      expectedRevision: valid.revision,
+      changes: [{ action: 'put', record: { name: 'foo', description: 'Outer', type: 'project', content: trailingSpaceAndDots } }],
+    })).rejects.toThrow(/frontmatter/i)
+
+    // Horizontal rule followed by a blank line and colon-containing prose must NOT be misclassified as frontmatter
+    const hrWithColonProse = await memory.commitWorkspace({
+      scope,
+      expectedRevision: valid.revision,
+      changes: [{ action: 'put', record: { name: 'rule-colon', description: 'HR with colon prose', type: 'project', content: '---\n\nNote: this is valid Markdown.\n\n---\n' } }],
+    })
+    expect(hrWithColonProse.operation).toBe('create')
+
+    // Legacy double-frontmatter file already on disk must remain readable and repairable
+    writeFileSync(
+      join(scope.directory, 'legacy-double.md'),
+      '---\nname: legacy-double\ndescription: Outer\nmetadata:\n  type: project\n---\n\n---\nname: legacy-double\ndescription: Inner\nmetadata:\n  type: project\n---\n\nOld body.\n',
+      'utf8',
+    )
+    const readWithLegacy = await memory.readWorkspace(scope)
+    const legacyRecord = readWithLegacy.records.find(r => r.name === 'legacy-double')
+    expect(legacyRecord?.description).toBe('Outer')
+    expect(legacyRecord?.content).toContain('Inner')
+    expect(memory.readWorkspaceById(workspaceId)?.records.some(r => r.name === 'legacy-double')).toBe(true)
+
+    const repaired = await memory.commitWorkspace({
+      scope,
+      expectedRevision: readWithLegacy.revision,
+      changes: [{ action: 'put', record: { name: 'legacy-double', description: 'Outer', type: 'project', content: 'Old body.\n' } }],
+    })
+    expect(repaired.operation).toBe('update')
+  })
 })
